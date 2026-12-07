@@ -63,7 +63,6 @@ public class Hook implements IXposedHookLoadPackage {
             mainTz = TimeZone.getTimeZone(cfg.tz);
             TimeZone.setDefault(mainTz);
             try {
-                android.icu.util.TimeZone.setDefault(android.icu.util.TimeZone.getTimeZone(cfg.tz));
             } catch (Throwable ignored) {}
         }
     }
