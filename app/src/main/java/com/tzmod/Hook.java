@@ -82,7 +82,7 @@ public class Hook implements IXposedHookLoadPackage {
 
     static String secText() {
         Cfg f = cfg;
-        if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
+        if (f == null || !f.secOn || !f.sbOn || f.secTz.isEmpty()) return null;
         SimpleDateFormat sdf = new SimpleDateFormat(f.sec24 ? "HH:mm" : "h:mm a", Locale.getDefault());
         sdf.setTimeZone(TimeZone.getTimeZone(f.secTz));
         return SEP + sdf.format(new Date()) + (f.secLabel.isEmpty() ? "" : " " + f.secLabel);
@@ -91,7 +91,7 @@ public class Hook implements IXposedHookLoadPackage {
     /** Second zone's date for the notification panel (no year, Shamsi for Tehran). */
     static String secDate() {
         Cfg f = cfg;
-        if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
+        if (f == null || !f.secOn || !f.sbOn || f.secTz.isEmpty()) return null;
         return SEP + Lock.dateLine(TimeZone.getTimeZone(f.secTz), new Date(), false);
     }
 

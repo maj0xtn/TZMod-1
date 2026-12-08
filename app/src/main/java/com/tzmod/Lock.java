@@ -37,8 +37,8 @@ public class Lock {
 
     // ---- tuning ----
     static final float LEFT_DP = 28f;          // distance from the left edge
-    static final float BIG_DP = 46f;           // time size, Dynamic mode (big clock)
-    static final float SMALL_DP = 46f;         // time size, Small mode (same as Dynamic)
+    // time size and the two gaps (IN = time -> its date, OUT = date -> next time)
+    // are user settings now (Cfg.size / gapIn / gapOut), set in the TZ Mod app.
     static final float CITY_RATIO = 0.42f;     // city name size relative to the time
     static final float DATE_RATIO = 0.36f;     // date size relative to the time
     static final float DATE_MIN_DP = 12f;      // smallest date size
@@ -46,10 +46,11 @@ public class Lock {
     // the gaps are identical in both modes and do not depend on font metrics.
     static final float TIME_LINE = 1.05f;      // height of a time line
     static final float DATE_LINE = 1.25f;      // height of a date line (x date size)
-    static final float IN_GAP = 0.14f;         // visible gap: time digits -> its date
-    static final float OUT_GAP = 0.38f;        // visible gap: date -> next time digits
     static final float DYN_GAP_DP = 4f;        // Dynamic: extra gap under the system date
     static final float SMALL_GAP_DP = 9f;      // Small: gap above the system date
+    static float userSize() { Cfg f = Hook.cfg; return f == null ? Cfg.SIZE_DEF : f.size; }
+    static float inGap() { Cfg f = Hook.cfg; return (f == null ? Cfg.GIN_DEF : f.gapIn) / 100f; }
+    static float outGap() { Cfg f = Hook.cfg; return (f == null ? Cfg.GOUT_DEF : f.gapOut) / 100f; }
     static final float ASC = 0.93f;            // font ascent (em)
     static final float CAP_GAP = 0.22f;        // ascent minus cap height (em)
     static final float FALLBACK_TOP_DP = 100f; // used when the system date view is unknown
@@ -151,7 +152,7 @@ public class Lock {
     /** {time1, date1, time2, date2}. Null when the feature is off. */
     static CharSequence[] build(Context ctx) {
         Cfg f = Hook.cfg;
-        if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
+        if (f == null || !f.secOn || !f.lkOn || f.secTz.isEmpty()) return null;
         TimeZone mz = Hook.mainTz != null ? Hook.mainTz : TimeZone.getDefault();
         TimeZone sz = TimeZone.getTimeZone(f.secTz);
         boolean h24 = DateFormat.is24HourFormat(ctx);
@@ -248,8 +249,8 @@ public class Lock {
             int th = Math.round(tp * TIME_LINE);
             int dh = Math.round(dpx * DATE_LINE);
             // space between a time line's baseline-bottom and its date's cap-top
-            int mDate = Math.round(IN_GAP * tp - (th - ASC * tp) - CAP_GAP * dpx);
-            int mTime = Math.round(OUT_GAP * tp - (dh - ASC * dpx) - CAP_GAP * tp);
+            int mDate = Math.round(inGap() * tp - (th - ASC * tp) - CAP_GAP * dpx);
+            int mTime = Math.round(outGap() * tp - (dh - ASC * dpx) - CAP_GAP * tp);
             fix(t1, th, 0);
             fix(d1, dh, mDate);
             fix(t2, th, mTime);
@@ -327,7 +328,7 @@ public class Lock {
             float d = main.getResources().getDisplayMetrics().density;
             if (o == null) {
                 o = new Overlay(main.getContext());
-                o.size(BIG_DP, d);
+                o.size(userSize(), d);
                 side.put(main, o);
             }
             if (o.box.getParent() != root) {
@@ -364,7 +365,7 @@ public class Lock {
         root.getLocationInWindow(b);
 
         float top = FALLBACK_TOP_DP * d;
-        float sz = BIG_DP;
+        float sz = userSize();
         String mode = "fallback";
         View sl = sliceRef == null ? null : sliceRef.get();
         if (sl != null && sl.isAttachedToWindow() && sl.getHeight() > 0) {
@@ -374,7 +375,6 @@ public class Lock {
             float sBot = sTop + sl.getHeight();
             if (main.getHeight() > 0 && (a[1] - b[1]) < sTop) {
                 // Small mode: clock is above the date -> block goes above the date
-                sz = SMALL_DP;
                 top = Math.max(sTop - o.box.getHeight() - SMALL_GAP_DP * d, topInset(root) + 8 * d);
                 mode = "above-date";
             } else {

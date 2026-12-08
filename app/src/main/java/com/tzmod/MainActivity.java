@@ -21,7 +21,9 @@ public class MainActivity extends Activity {
 
     Cfg c;
     TextView status, preview;
-    Switch swOn, swSec, sw24;
+    Switch swOn, swSec, sw24, swSb, swLk;
+    SeekBar skSize, skIn, skOut;
+    TextView lbSize, lbIn, lbOut;
     Button btnTz, btnSecTz;
     EditText etLabel;
     LinearLayout root;
@@ -71,6 +73,22 @@ public class MainActivity extends Activity {
         return w;
     }
 
+    SeekBar seek(final TextView label, final String name, final int min, int max, int val, final String unit) {
+        SeekBar s = new SeekBar(this);
+        s.setMax(max - min);
+        s.setProgress(val - min);
+        label.setText(name + ": " + val + unit);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar, int p, boolean user) {
+                label.setText(name + ": " + (p + min) + unit);
+            }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        root.addView(s);
+        return s;
+    }
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -99,6 +117,21 @@ public class MainActivity extends Activity {
         etLabel.setText(c.secLabel);
         root.addView(etLabel);
         sw24 = sw("24-hour format");
+        swSb = sw("Show in status bar and notification panel");
+        swLk = sw("Show on lock screen");
+
+        text("Lock screen look", 15, true);
+        lbSize = text("", 14, false);
+        skSize = seek(lbSize, "Clock size", Cfg.SIZE_MIN, Cfg.SIZE_MAX, c.size, " dp");
+        lbIn = text("", 14, false);
+        skIn = seek(lbIn, "Gap: time to its date", 0, Cfg.GAP_MAX, c.gapIn, " %");
+        lbOut = text("", 14, false);
+        skOut = seek(lbOut, "Gap: date to next clock", 0, Cfg.GAP_MAX, c.gapOut, " %");
+        button("Reset look to default", v -> {
+            skSize.setProgress(Cfg.SIZE_DEF - Cfg.SIZE_MIN);
+            skIn.setProgress(Cfg.GIN_DEF);
+            skOut.setProgress(Cfg.GOUT_DEF);
+        });
 
         text("Apply", 15, true);
         button("Save & restart SystemUI", v -> save(true));
@@ -123,6 +156,8 @@ public class MainActivity extends Activity {
         swOn.setChecked(c.on);
         swSec.setChecked(c.secOn);
         sw24.setChecked(c.sec24);
+        swSb.setChecked(c.sbOn);
+        swLk.setChecked(c.lkOn);
         btnTz.setText(c.tz.isEmpty() ? "Choose time zone" : c.tz);
         btnSecTz.setText(c.secTz.isEmpty() ? "Choose time zone" : c.secTz);
         status.setText(isActive() ? "Module active in LSPosed"
@@ -133,6 +168,11 @@ public class MainActivity extends Activity {
         c.on = swOn.isChecked();
         c.secOn = swSec.isChecked();
         c.sec24 = sw24.isChecked();
+        c.sbOn = swSb.isChecked();
+        c.lkOn = swLk.isChecked();
+        c.size = skSize.getProgress() + Cfg.SIZE_MIN;
+        c.gapIn = skIn.getProgress();
+        c.gapOut = skOut.getProgress();
         c.secLabel = etLabel.getText().toString().trim();
     }
 
@@ -166,6 +206,11 @@ public class MainActivity extends Activity {
         put(b, Cfg.K_STZ, c.secTz.isEmpty() ? "-" : c.secTz);
         put(b, Cfg.K_SLBL, c.secLabel.isEmpty() ? "-" : c.secLabel);
         put(b, Cfg.K_S24, c.sec24 ? "1" : "0");
+        put(b, Cfg.K_SB, c.sbOn ? "1" : "0");
+        put(b, Cfg.K_LK, c.lkOn ? "1" : "0");
+        put(b, Cfg.K_SIZE, String.valueOf(c.size));
+        put(b, Cfg.K_GIN, String.valueOf(c.gapIn));
+        put(b, Cfg.K_GOUT, String.valueOf(c.gapOut));
         if (restart) b.append("kill $(pidof com.android.systemui)");
         run(b.toString(), restart ? "Saved, SystemUI restarting" : "Saved");
     }
