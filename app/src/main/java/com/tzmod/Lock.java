@@ -37,13 +37,21 @@ public class Lock {
 
     // ---- tuning ----
     static final float LEFT_DP = 28f;          // distance from the left edge
-    static final float BIG_DP = 40f;           // time size, Dynamic mode (big clock)
-    static final float SMALL_DP = 30f;         // time size, Small mode (clock in the corner)
+    static final float BIG_DP = 46f;           // time size, Dynamic mode (big clock)
+    static final float SMALL_DP = 46f;         // time size, Small mode (same as Dynamic)
     static final float CITY_RATIO = 0.42f;     // city name size relative to the time
     static final float DATE_RATIO = 0.36f;     // date size relative to the time
     static final float DATE_MIN_DP = 12f;      // smallest date size
-    static final float TIME_DATE_EM = -0.20f;  // time to its date (negative = closer)
-    static final float BLOCK_GAP_DP = 4f;      // extra gap between the two blocks
+    // Spacing (fractions of the time size). Every line has a FIXED height, so
+    // the gaps are identical in both modes and do not depend on font metrics.
+    static final float TIME_LINE = 1.05f;      // height of a time line
+    static final float DATE_LINE = 1.25f;      // height of a date line (x date size)
+    static final float IN_GAP = 0.14f;         // visible gap: time digits -> its date
+    static final float OUT_GAP = 0.38f;        // visible gap: date -> next time digits
+    static final float DYN_GAP_DP = 4f;        // Dynamic: extra gap under the system date
+    static final float SMALL_GAP_DP = 9f;      // Small: gap above the system date
+    static final float ASC = 0.93f;            // font ascent (em)
+    static final float CAP_GAP = 0.22f;        // ascent minus cap height (em)
     static final float FALLBACK_TOP_DP = 100f; // used when the system date view is unknown
 
     static final Map<View, Overlay> side = new WeakHashMap<>();
@@ -199,10 +207,12 @@ public class Lock {
         if (!t.getText().toString().equals(s.toString())) t.setText(s);
     }
 
-    static void margin(View v, int top) {
+    /** Fixed line height + top margin (only touches the view when something changed). */
+    static void fix(View v, int height, int top) {
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
-        if (lp.topMargin != top) {
+        if (lp.topMargin != top || lp.height != height) {
             lp.topMargin = top;
+            lp.height = height;
             v.setLayoutParams(lp);
         }
     }
@@ -228,17 +238,22 @@ public class Lock {
         }
 
         void size(float dp, float density) {
-            if (dp == size) return;
             size = dp;
-            float dd = Math.max(DATE_MIN_DP, dp * DATE_RATIO);
-            t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, dp);
-            t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, dp);
-            d1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, dd);
-            d2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, dd);
-            int pull = (int) (TIME_DATE_EM * dp * density);
-            margin(d1, pull);
-            margin(d2, pull);
-            margin(t2, (int) (BLOCK_GAP_DP * density));
+            float tp = dp * density;                                  // time size, px
+            float dpx = Math.max(DATE_MIN_DP * density, tp * DATE_RATIO); // date size, px
+            t1.setTextSize(TypedValue.COMPLEX_UNIT_PX, tp);
+            t2.setTextSize(TypedValue.COMPLEX_UNIT_PX, tp);
+            d1.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx);
+            d2.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx);
+            int th = Math.round(tp * TIME_LINE);
+            int dh = Math.round(dpx * DATE_LINE);
+            // space between a time line's baseline-bottom and its date's cap-top
+            int mDate = Math.round(IN_GAP * tp - (th - ASC * tp) - CAP_GAP * dpx);
+            int mTime = Math.round(OUT_GAP * tp - (dh - ASC * dpx) - CAP_GAP * tp);
+            fix(t1, th, 0);
+            fix(d1, dh, mDate);
+            fix(t2, th, mTime);
+            fix(d2, dh, mDate);
         }
 
         void texts(CharSequence[] s) {
@@ -360,11 +375,11 @@ public class Lock {
             if (main.getHeight() > 0 && (a[1] - b[1]) < sTop) {
                 // Small mode: clock is above the date -> block goes above the date
                 sz = SMALL_DP;
-                top = Math.max(sTop - o.box.getHeight() - 4 * d, topInset(root) + 8 * d);
+                top = Math.max(sTop - o.box.getHeight() - SMALL_GAP_DP * d, topInset(root) + 8 * d);
                 mode = "above-date";
             } else {
                 // Dynamic mode: date is at the top -> block goes below it
-                top = sBot;
+                top = sBot + DYN_GAP_DP * d;
                 mode = "below-date";
             }
         }
