@@ -33,10 +33,11 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 
 public class Lock {
-    static final String VER = "v9-multi";
+    static final String VER = "v10-align";
 
     // ---- tuning ----
-    static final float LEFT_DP = 28f;          // distance from the left edge
+    static final float LEFT_DP = 28f;          // side margin (left AND right) of the block
+    static final boolean HIDE_SYS_DATE = true; // hide the ROM's own date (we draw our own dates)
     // time size and the two gaps (IN = time -> its date, OUT = date -> next time)
     // are user settings now (Cfg.size / gapIn / gapOut), set in the TZ Mod app.
     static final float CITY_RATIO = 0.42f;     // city name size relative to the time
@@ -84,6 +85,20 @@ public class Lock {
     static final Set<String> seen = new HashSet<>();
     static WeakReference<View> sliceRef;
     static boolean colorLogged = false;
+    static boolean sliceHidden = false;
+
+    /** Hides / restores the ROM's own date view (KeyguardSliceView). Layout is untouched. */
+    static void sliceVisible(boolean visible) {
+        View sl = sliceRef == null ? null : sliceRef.get();
+        if (sl == null) return;
+        if (!visible) {
+            if (sl.getAlpha() != 0f) sl.setAlpha(0f);
+            sliceHidden = true;
+        } else if (sliceHidden) {
+            sl.setAlpha(1f);
+            sliceHidden = false;
+        }
+    }
 
     static void hook(ClassLoader cl) {
         XposedBridge.log("TZMod: lock build " + VER);
@@ -407,6 +422,7 @@ public class Lock {
             if (s == null) {
                 if (o != null) o.box.setVisibility(View.GONE);
                 if (hidden.remove(main)) main.setAlpha(1f);
+                sliceVisible(true);
                 return;
             }
             float d = main.getResources().getDisplayMetrics().density;
@@ -418,7 +434,11 @@ public class Lock {
             }
             if (o.box.getParent() != root) {
                 if (o.box.getParent() instanceof ViewGroup) ((ViewGroup) o.box.getParent()).removeView(o.box);
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP);
+                // Full width with equal side margins: every line is aligned to the same
+                // left / center / right axis by the box gravity (no width-dependent math).
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.LEFT | Gravity.TOP);
+                lp.leftMargin = Math.round(LEFT_DP * d);
+                lp.rightMargin = Math.round(LEFT_DP * d);
                 root.addView(o.box, lp);
                 XposedBridge.log("TZMod: side clock added to " + root.getClass().getName());
             }
@@ -443,6 +463,7 @@ public class Lock {
         if (o.box.getVisibility() == View.GONE) return;
 
         if (main.getAlpha() != 0f) { main.setAlpha(0f); hidden.add(main); }
+        sliceVisible(!HIDE_SYS_DATE);
         o.color(color(main));
 
         float d = main.getResources().getDisplayMetrics().density;
@@ -486,17 +507,9 @@ public class Lock {
         float alpha = show ? al : 0f;
         if (o.box.getAlpha() != alpha) o.box.setAlpha(alpha);
         Cfg cf = Hook.cfg;
-        int alg = cf == null ? 0 : cf.align;
-        float x = LEFT_DP * d;
-        float rw = root.getWidth();
-        float bw = o.box.getWidth();
-        if (alg == 1) x = (rw - bw) / 2f;
-        else if (alg == 2) x = rw - bw - LEFT_DP * d;
-        if (cf != null) {
-            x += cf.ox * d;
-            top += cf.oy * d;
-        }
-        o.box.setTranslationX(x - o.box.getLeft());
+        // Horizontal alignment comes from the box gravity (Overlay.look); only the user offset moves it.
+        o.box.setTranslationX(cf == null ? 0f : cf.ox * d);
+        if (cf != null) top += cf.oy * d;
         o.box.setTranslationY(top - o.box.getTop());
     }
 }
