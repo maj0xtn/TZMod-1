@@ -72,7 +72,7 @@ public class Hook implements IXposedHookLoadPackage {
         boolean first = cfg == null;
         cfg = c;
         TimeZone nz = (c.on && !c.tz.isEmpty()) ? TimeZone.getTimeZone(c.tz) : null;
-        if (first) XposedBridge.log("TZMod: cfg on=" + c.on + " tz=" + c.tz + " sec=" + c.secOn + " " + c.secTz);
+        if (first) XposedBridge.log("TZMod: cfg on=" + c.on + " tz=" + c.tz + " sec=" + c.secOn + " " + c.xtz[0]);
         if (nz == null && mainTz == null) return;
         if (nz != null && mainTz != null && nz.getID().equals(mainTz.getID())) return;
         mainTz = nz;
@@ -80,19 +80,61 @@ public class Hook implements IXposedHookLoadPackage {
         XposedBridge.log("TZMod: default tz -> " + (nz == null ? "system" : nz.getID()));
     }
 
+    /** Extra clocks for the status bar: " | 22:03 LON | 06:33 THR". Null when off. */
     static String secText() {
         Cfg f = cfg;
-        if (f == null || !f.secOn || !f.sbOn || f.secTz.isEmpty()) return null;
-        SimpleDateFormat sdf = new SimpleDateFormat(f.sec24 ? "HH:mm" : "h:mm a", Locale.getDefault());
-        sdf.setTimeZone(TimeZone.getTimeZone(f.secTz));
-        return SEP + sdf.format(new Date()) + (f.secLabel.isEmpty() ? "" : " " + f.secLabel);
+        if (f == null || !f.secOn || !f.sbOn) return null;
+        Date now = new Date();
+        StringBuilder b = new StringBuilder();
+        int n = Math.min(f.cnt, f.sbCnt);
+        for (int i = 0; i < n; i++) {
+            if (f.xtz[i].isEmpty()) continue;
+            String pat = (f.sec24 ? "HH:mm" : "h:mm") + (f.secs ? ":ss" : "") + (f.sec24 ? "" : " a");
+            SimpleDateFormat sdf = new SimpleDateFormat(pat, Locale.getDefault());
+            sdf.setTimeZone(TimeZone.getTimeZone(f.xtz[i]));
+            b.append(SEP).append(sdf.format(now));
+            if (!f.xlbl[i].isEmpty()) b.append(' ').append(f.xlbl[i]);
+        }
+        return b.length() == 0 ? null : b.toString();
     }
 
-    /** Second zone's date for the notification panel (no year, Shamsi for Tehran). */
+    /** First extra zone's date for the notification panel (no year, Shamsi for Tehran). */
     static String secDate() {
         Cfg f = cfg;
-        if (f == null || !f.secOn || !f.sbOn || f.secTz.isEmpty()) return null;
-        return SEP + Lock.dateLine(TimeZone.getTimeZone(f.secTz), new Date(), false);
+        if (f == null || !f.secOn || !f.sbOn) return null;
+        for (int i = 0; i < Math.min(f.cnt, f.sbCnt); i++) {
+            if (!f.xtz[i].isEmpty())
+                return SEP + Lock.dateLine(TimeZone.getTimeZone(f.xtz[i]), new Date(), false);
+        }
+        return null;
+    }
+
+    /** Puts the extra clocks after the status bar clock's own text. */
+    static void applySuffix(TextView tv) {
+        String s = secText();
+        if (s == null) return;
+        CharSequence cur = tv.getText();
+        int i = cur.toString().indexOf(SEP);
+        if (i >= 0) cur = cur.subSequence(0, i);
+        tv.setText(TextUtils.concat(cur, s));
+    }
+
+    static final java.util.Map<TextView, Runnable> tickers = new java.util.WeakHashMap<>();
+
+    /** With seconds on, refreshes the extra clocks every second. */
+    static void ensureTicker(final TextView tv) {
+        Cfg f = cfg;
+        if (f == null || !f.secs || tickers.containsKey(tv)) return;
+        Runnable r = new Runnable() {
+            @Override public void run() {
+                Cfg c = cfg;
+                if (c == null || !c.secs || !tv.isAttachedToWindow()) { tickers.remove(tv); return; }
+                try { applySuffix(tv); } catch (Throwable t) { XposedBridge.log(t); }
+                tv.postDelayed(this, 1000 - System.currentTimeMillis() % 1000);
+            }
+        };
+        tickers.put(tv, r);
+        tv.post(r);
     }
 
     static void hookClock(ClassLoader cl) {
@@ -113,13 +155,9 @@ public class Hook implements IXposedHookLoadPackage {
                 }
                 @Override protected void afterHookedMethod(MethodHookParam m) {
                     try {
-                        String s = secText();
-                        if (s == null) return;
                         TextView tv = (TextView) m.thisObject;
-                        CharSequence cur = tv.getText();
-                        int i = cur.toString().indexOf(SEP);
-                        if (i >= 0) cur = cur.subSequence(0, i);
-                        tv.setText(TextUtils.concat(cur, s));
+                        applySuffix(tv);
+                        ensureTicker(tv);
                     } catch (Throwable t) { XposedBridge.log(t); }
                 }
             }).size();

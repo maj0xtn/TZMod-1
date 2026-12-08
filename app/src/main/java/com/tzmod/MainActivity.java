@@ -19,13 +19,18 @@ public class MainActivity extends Activity {
     /** Hooked by the module itself to return true when LSPosed loaded it. */
     public static boolean isActive() { return false; }
 
+    static final int X = Cfg.MAX_EXTRA;
+
     Cfg c;
     TextView status, preview;
-    Switch swOn, swSec, sw24, swSb, swLk;
-    SeekBar skSize, skIn, skOut;
-    TextView lbSize, lbIn, lbOut;
-    Button btnTz, btnSecTz;
-    EditText etLabel;
+    Switch swOn, swSec, sw24, swSb, swLk, swSecs;
+    Button btnTz;
+    Button[] btnX = new Button[X];
+    EditText[] etX = new EditText[X];
+    LinearLayout[] rowX = new LinearLayout[X];
+    SeekBar skCnt, skSbc, skSize, skIn, skOut, skOx, skOy;
+    TextView lbCnt, lbSbc, lbSize, lbIn, lbOut, lbOx, lbOy;
+    Spinner spFont, spAlign;
     LinearLayout root;
     final Handler h = new Handler();
 
@@ -35,7 +40,12 @@ public class MainActivity extends Activity {
             StringBuilder s = new StringBuilder("System (" + TimeZone.getDefault().getID() + "): " + f.format(new Date()));
             if (!c.tz.isEmpty()) {
                 f.setTimeZone(TimeZone.getTimeZone(c.tz));
-                s.append("\nCustom (" + c.tz + "): " + f.format(new Date()));
+                s.append("\nMain (" + c.tz + "): " + f.format(new Date()));
+            }
+            for (int i = 0; i < X; i++) {
+                if (c.xtz[i].isEmpty()) continue;
+                f.setTimeZone(TimeZone.getTimeZone(c.xtz[i]));
+                s.append("\nClock " + (i + 1) + " (" + c.xtz[i] + "): " + f.format(new Date()));
             }
             preview.setText(s);
             h.postDelayed(this, 1000);
@@ -73,7 +83,17 @@ public class MainActivity extends Activity {
         return w;
     }
 
-    SeekBar seek(final TextView label, final String name, final int min, int max, int val, final String unit) {
+    Spinner spinner(String[] items, int sel) {
+        Spinner s = new Spinner(this);
+        s.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items));
+        s.setSelection(sel);
+        root.addView(s);
+        return s;
+    }
+
+    /** Slider with a live label. Range is min..max; onChange may be null. */
+    SeekBar seek(final TextView label, final String name, final int min, int max, int val,
+                 final String unit, final Runnable onChange) {
         SeekBar s = new SeekBar(this);
         s.setMax(max - min);
         s.setProgress(val - min);
@@ -81,6 +101,7 @@ public class MainActivity extends Activity {
         s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar bar, int p, boolean user) {
                 label.setText(name + ": " + (p + min) + unit);
+                if (onChange != null) onChange.run();
             }
             public void onStartTrackingTouch(SeekBar bar) {}
             public void onStopTrackingTouch(SeekBar bar) {}
@@ -106,31 +127,60 @@ public class MainActivity extends Activity {
 
         text("Main time zone (status bar, lock screen, shade, launcher)", 15, true);
         swOn = sw("Override time zone");
-        btnTz = button("", v -> pick(true));
+        btnTz = button("", v -> pick(-1));
 
-        text("Second clock in status bar", 15, true);
-        swSec = sw("Show second clock");
-        btnSecTz = button("", v -> pick(false));
-        etLabel = new EditText(this);
-        etLabel.setHint("Label, e.g. LON");
-        etLabel.setSingleLine();
-        etLabel.setText(c.secLabel);
-        root.addView(etLabel);
-        sw24 = sw("24-hour format");
-        swSb = sw("Show in status bar and notification panel");
-        swLk = sw("Show on lock screen");
+        text("Extra clocks", 15, true);
+        swSec = sw("Show extra clocks");
+        lbCnt = text("", 14, false);
+        skCnt = seek(lbCnt, "Number of extra clocks", 1, X, c.cnt, "", this::rows);
+        for (int i = 0; i < X; i++) {
+            final int k = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            btnX[i] = new Button(this);
+            btnX[i].setAllCaps(false);
+            btnX[i].setOnClickListener(v -> pick(k));
+            etX[i] = new EditText(this);
+            etX[i].setHint("Label for clock " + (i + 1) + ", e.g. LON");
+            etX[i].setSingleLine();
+            etX[i].setText(c.xlbl[i]);
+            row.addView(btnX[i]);
+            row.addView(etX[i]);
+            root.addView(row);
+            rowX[i] = row;
+        }
+        sw24 = sw("24-hour format (extra clocks)");
+
+        text("Where to show", 15, true);
+        swSb = sw("Status bar and notification panel");
+        lbSbc = text("", 14, false);
+        skSbc = seek(lbSbc, "Extra clocks in status bar", 1, X, c.sbCnt, "", null);
+        swLk = sw("Lock screen");
+        swSecs = sw("Show seconds");
 
         text("Lock screen look", 15, true);
         lbSize = text("", 14, false);
-        skSize = seek(lbSize, "Clock size", Cfg.SIZE_MIN, Cfg.SIZE_MAX, c.size, " dp");
+        skSize = seek(lbSize, "Clock size", Cfg.SIZE_MIN, Cfg.SIZE_MAX, c.size, " dp", null);
         lbIn = text("", 14, false);
-        skIn = seek(lbIn, "Gap: time to its date", 0, Cfg.GAP_MAX, c.gapIn, " %");
+        skIn = seek(lbIn, "Gap: time to its date", 0, Cfg.GAP_MAX, c.gapIn, " %", null);
         lbOut = text("", 14, false);
-        skOut = seek(lbOut, "Gap: date to next clock", 0, Cfg.GAP_MAX, c.gapOut, " %");
+        skOut = seek(lbOut, "Gap: date to next clock", 0, Cfg.GAP_MAX, c.gapOut, " %", null);
+        text("Font", 14, false);
+        spFont = spinner(Cfg.FONTS, c.font);
+        text("Position", 14, false);
+        spAlign = spinner(Cfg.ALIGNS, c.align);
+        lbOx = text("", 14, false);
+        skOx = seek(lbOx, "Horizontal offset", Cfg.OX_MIN, Cfg.OX_MAX, c.ox, " dp", null);
+        lbOy = text("", 14, false);
+        skOy = seek(lbOy, "Vertical offset", Cfg.OY_MIN, Cfg.OY_MAX, c.oy, " dp", null);
         button("Reset look to default", v -> {
             skSize.setProgress(Cfg.SIZE_DEF - Cfg.SIZE_MIN);
             skIn.setProgress(Cfg.GIN_DEF);
             skOut.setProgress(Cfg.GOUT_DEF);
+            spFont.setSelection(0);
+            spAlign.setSelection(0);
+            skOx.setProgress(-Cfg.OX_MIN);
+            skOy.setProgress(-Cfg.OY_MIN);
         });
 
         text("Apply", 15, true);
@@ -152,14 +202,23 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    /** Shows one row per extra clock, as many as the slider says. */
+    void rows() {
+        int n = skCnt.getProgress() + 1;
+        for (int i = 0; i < X; i++) rowX[i].setVisibility(i < n ? View.VISIBLE : View.GONE);
+    }
+
     void refresh() {
         swOn.setChecked(c.on);
         swSec.setChecked(c.secOn);
         sw24.setChecked(c.sec24);
         swSb.setChecked(c.sbOn);
         swLk.setChecked(c.lkOn);
+        swSecs.setChecked(c.secs);
         btnTz.setText(c.tz.isEmpty() ? "Choose time zone" : c.tz);
-        btnSecTz.setText(c.secTz.isEmpty() ? "Choose time zone" : c.secTz);
+        for (int i = 0; i < X; i++)
+            btnX[i].setText(c.xtz[i].isEmpty() ? "Choose time zone for clock " + (i + 1) : c.xtz[i]);
+        rows();
         status.setText(isActive() ? "Module active in LSPosed"
                 : "Module NOT active: enable it in LSPosed and tick System UI");
     }
@@ -170,10 +229,17 @@ public class MainActivity extends Activity {
         c.sec24 = sw24.isChecked();
         c.sbOn = swSb.isChecked();
         c.lkOn = swLk.isChecked();
+        c.secs = swSecs.isChecked();
+        c.cnt = skCnt.getProgress() + 1;
+        c.sbCnt = skSbc.getProgress() + 1;
+        for (int i = 0; i < X; i++) c.xlbl[i] = etX[i].getText().toString().trim();
         c.size = skSize.getProgress() + Cfg.SIZE_MIN;
         c.gapIn = skIn.getProgress();
         c.gapOut = skOut.getProgress();
-        c.secLabel = etLabel.getText().toString().trim();
+        c.font = spFont.getSelectedItemPosition();
+        c.align = spAlign.getSelectedItemPosition();
+        c.ox = skOx.getProgress() + Cfg.OX_MIN;
+        c.oy = skOy.getProgress() + Cfg.OY_MIN;
     }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
@@ -203,14 +269,25 @@ public class MainActivity extends Activity {
         put(b, Cfg.K_ON, c.on ? "1" : "0");
         put(b, Cfg.K_TZ, c.tz.isEmpty() ? "-" : c.tz);
         put(b, Cfg.K_SON, c.secOn ? "1" : "0");
-        put(b, Cfg.K_STZ, c.secTz.isEmpty() ? "-" : c.secTz);
-        put(b, Cfg.K_SLBL, c.secLabel.isEmpty() ? "-" : c.secLabel);
         put(b, Cfg.K_S24, c.sec24 ? "1" : "0");
         put(b, Cfg.K_SB, c.sbOn ? "1" : "0");
         put(b, Cfg.K_LK, c.lkOn ? "1" : "0");
+        put(b, Cfg.K_SECS, c.secs ? "1" : "0");
+        put(b, Cfg.K_CNT, String.valueOf(c.cnt));
+        put(b, Cfg.K_SBCNT, String.valueOf(c.sbCnt));
+        for (int i = 0; i < X; i++) {
+            put(b, Cfg.kTz(i), c.xtz[i].isEmpty() ? "-" : c.xtz[i]);
+            put(b, Cfg.kLbl(i), c.xlbl[i].isEmpty() ? "-" : c.xlbl[i]);
+        }
         put(b, Cfg.K_SIZE, String.valueOf(c.size));
         put(b, Cfg.K_GIN, String.valueOf(c.gapIn));
         put(b, Cfg.K_GOUT, String.valueOf(c.gapOut));
+        put(b, Cfg.K_FONT, String.valueOf(c.font));
+        put(b, Cfg.K_ALIGN, String.valueOf(c.align));
+        put(b, Cfg.K_OX, Cfg.enc(c.ox));
+        put(b, Cfg.K_OY, Cfg.enc(c.oy));
+        // the system status bar clock shows seconds too
+        b.append("settings put secure clock_seconds ").append(c.secs ? "1" : "0").append(';');
         if (restart) b.append("kill $(pidof com.android.systemui)");
         run(b.toString(), restart ? "Saved, SystemUI restarting" : "Saved");
     }
@@ -229,7 +306,8 @@ public class MainActivity extends Activity {
                 + "; setprop persist.sys.timezone " + q(c.tz), "System time zone set");
     }
 
-    void pick(final boolean main) {
+    /** which: -1 = main time zone, 0.. = extra clock. */
+    void pick(final int which) {
         sync();
         final List<String> all = new ArrayList<>(Arrays.asList(TimeZone.getAvailableIDs()));
         Collections.sort(all);
@@ -260,7 +338,7 @@ public class MainActivity extends Activity {
         });
         lv.setOnItemClickListener((p, v, pos, id) -> {
             String z = shown.get(pos);
-            if (main) c.tz = z; else c.secTz = z;
+            if (which < 0) c.tz = z; else c.xtz[which] = z;
             d.dismiss();
             refresh();
         });

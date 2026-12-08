@@ -33,7 +33,7 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 
 public class Lock {
-    static final String VER = "v8-tuned";
+    static final String VER = "v9-multi";
 
     // ---- tuning ----
     static final float LEFT_DP = 28f;          // distance from the left edge
@@ -48,9 +48,31 @@ public class Lock {
     static final float DATE_LINE = 1.25f;      // height of a date line (x date size)
     static final float DYN_GAP_DP = 4f;        // Dynamic: extra gap under the system date
     static final float SMALL_GAP_DP = 9f;      // Small: gap above the system date
+    /** Index must match Cfg.FONTS. */
+    static Typeface font(int i) {
+        switch (i) {
+            case 1: return Typeface.create("sans-serif-light", Typeface.NORMAL);
+            case 2: return Typeface.create("sans-serif-thin", Typeface.NORMAL);
+            case 3: return Typeface.create("sans-serif", Typeface.NORMAL);
+            case 4: return Typeface.create("sans-serif-black", Typeface.NORMAL);
+            case 5: return Typeface.create("sans-serif-condensed", Typeface.NORMAL);
+            case 6: return Typeface.create("serif", Typeface.NORMAL);
+            case 7: return Typeface.create("monospace", Typeface.NORMAL);
+            case 8: return Typeface.create("casual", Typeface.NORMAL);
+            case 9: return Typeface.create("cursive", Typeface.NORMAL);
+            case 10: return Typeface.create("sans-serif", Typeface.BOLD);
+            default: return Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        }
+    }
+
+    static boolean dozing(TextView main) {
+        try { return XposedHelpers.getBooleanField(main, "isDozing"); } catch (Throwable t) { return false; }
+    }
+
     static float userSize() { Cfg f = Hook.cfg; return f == null ? Cfg.SIZE_DEF : f.size; }
     static float inGap() { Cfg f = Hook.cfg; return (f == null ? Cfg.GIN_DEF : f.gapIn) / 100f; }
     static float outGap() { Cfg f = Hook.cfg; return (f == null ? Cfg.GOUT_DEF : f.gapOut) / 100f; }
+    static final int MAXP = Cfg.MAX_EXTRA + 1; // clock pairs in the overlay (main + extras)
     static final float ASC = 0.93f;            // font ascent (em)
     static final float CAP_GAP = 0.22f;        // ascent minus cap height (em)
     static final float FALLBACK_TOP_DP = 100f; // used when the system date view is unknown
@@ -138,8 +160,9 @@ public class Lock {
         return b.toString();
     }
 
-    static CharSequence timeLine(TimeZone z, boolean h24, String label, Date now) {
-        SimpleDateFormat tf = new SimpleDateFormat(h24 ? "HH:mm" : "hh:mm", Locale.getDefault());
+    static CharSequence timeLine(TimeZone z, boolean h24, String label, Date now, boolean secs) {
+        SimpleDateFormat tf = new SimpleDateFormat((h24 ? "HH:mm" : "hh:mm") + (secs ? ":ss" : ""),
+                Locale.getDefault());
         tf.setTimeZone(z);
         SpannableStringBuilder b = new SpannableStringBuilder(tf.format(now));
         b.append("  ");
@@ -149,19 +172,26 @@ public class Lock {
         return b;
     }
 
-    /** {time1, date1, time2, date2}. Null when the feature is off. */
-    static CharSequence[] build(Context ctx) {
+    /** {time, date} for the main zone, then for every extra zone. Null when the feature is off. */
+    static CharSequence[] build(Context ctx, boolean secsOk) {
         Cfg f = Hook.cfg;
-        if (f == null || !f.secOn || !f.lkOn || f.secTz.isEmpty()) return null;
+        if (f == null || !f.secOn || !f.lkOn) return null;
+        boolean secs = f.secs && secsOk;
         TimeZone mz = Hook.mainTz != null ? Hook.mainTz : TimeZone.getDefault();
-        TimeZone sz = TimeZone.getTimeZone(f.secTz);
         boolean h24 = DateFormat.is24HourFormat(ctx);
         Date now = new Date();
-        return new CharSequence[]{
-                timeLine(mz, h24, city(mz.getID()), now),
-                dateLine(mz, now, true),
-                timeLine(sz, f.sec24, f.secLabel.isEmpty() ? city(f.secTz) : f.secLabel, now),
-                dateLine(sz, now, true)};
+        java.util.ArrayList<CharSequence> out = new java.util.ArrayList<>();
+        out.add(timeLine(mz, h24, city(mz.getID()), now, secs));
+        out.add(dateLine(mz, now, true));
+        for (int i = 0; i < f.cnt && i < Cfg.MAX_EXTRA; i++) {
+            String id = f.xtz[i];
+            if (id.isEmpty()) continue;
+            TimeZone z = TimeZone.getTimeZone(id);
+            out.add(timeLine(z, f.sec24, f.xlbl[i].isEmpty() ? city(id) : f.xlbl[i], now, secs));
+            out.add(dateLine(z, now, true));
+        }
+        if (out.size() < 4) return null;
+        return out.toArray(new CharSequence[0]);
     }
 
     /** The theme color the system clock uses (it keeps it in private fields). */
@@ -195,6 +225,7 @@ public class Lock {
         t.setTextDirection(View.TEXT_DIRECTION_LTR);
         t.setGravity(Gravity.LEFT);
         t.setIncludeFontPadding(false);
+        t.setFontFeatureSettings("tnum");
         t.setMaxLines(1);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         return t;
@@ -220,55 +251,108 @@ public class Lock {
 
     static class Overlay {
         final LinearLayout box;
-        final TextView t1, d1, t2, d2;
+        final TextView[] t = new TextView[MAXP];
+        final TextView[] d = new TextView[MAXP];
         float size = -1f;
+        int fontIdx = -1;
+        boolean running;
+        WeakReference<TextView> mainRef;
 
         Overlay(Context c) {
             box = new LinearLayout(c);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             box.setAlpha(0f);
-            t1 = text(c);
-            d1 = text(c);
-            t2 = text(c);
-            d2 = text(c);
-            box.addView(t1, new LinearLayout.LayoutParams(-2, -2));
-            box.addView(d1, new LinearLayout.LayoutParams(-2, -2));
-            box.addView(t2, new LinearLayout.LayoutParams(-2, -2));
-            box.addView(d2, new LinearLayout.LayoutParams(-2, -2));
+            for (int i = 0; i < MAXP; i++) {
+                t[i] = text(c);
+                d[i] = text(c);
+                box.addView(t[i], new LinearLayout.LayoutParams(-2, -2));
+                box.addView(d[i], new LinearLayout.LayoutParams(-2, -2));
+            }
         }
 
         void size(float dp, float density) {
             size = dp;
             float tp = dp * density;                                  // time size, px
             float dpx = Math.max(DATE_MIN_DP * density, tp * DATE_RATIO); // date size, px
-            t1.setTextSize(TypedValue.COMPLEX_UNIT_PX, tp);
-            t2.setTextSize(TypedValue.COMPLEX_UNIT_PX, tp);
-            d1.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx);
-            d2.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx);
             int th = Math.round(tp * TIME_LINE);
             int dh = Math.round(dpx * DATE_LINE);
             // space between a time line's baseline-bottom and its date's cap-top
             int mDate = Math.round(inGap() * tp - (th - ASC * tp) - CAP_GAP * dpx);
             int mTime = Math.round(outGap() * tp - (dh - ASC * dpx) - CAP_GAP * tp);
-            fix(t1, th, 0);
-            fix(d1, dh, mDate);
-            fix(t2, th, mTime);
-            fix(d2, dh, mDate);
+            for (int i = 0; i < MAXP; i++) {
+                t[i].setTextSize(TypedValue.COMPLEX_UNIT_PX, tp);
+                d[i].setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx);
+                fix(t[i], th, i == 0 ? 0 : mTime);
+                fix(d[i], dh, mDate);
+            }
+        }
+
+        /** Font and alignment from the settings. */
+        void look() {
+            Cfg f = Hook.cfg;
+            int fi = f == null ? 0 : f.font;
+            if (fi != fontIdx) {
+                fontIdx = fi;
+                Typeface tf = font(fi);
+                for (int i = 0; i < MAXP; i++) {
+                    t[i].setTypeface(tf);
+                    d[i].setTypeface(tf);
+                }
+            }
+            int al = f == null ? 0 : f.align;
+            int g = al == 1 ? Gravity.CENTER_HORIZONTAL : al == 2 ? Gravity.RIGHT : Gravity.LEFT;
+            if (box.getGravity() != g) box.setGravity(g);
         }
 
         void texts(CharSequence[] s) {
-            set(t1, s[0]);
-            set(d1, s[1]);
-            set(t2, s[2]);
-            set(d2, s[3]);
+            int n = Math.min(MAXP, s.length / 2);
+            for (int i = 0; i < MAXP; i++) {
+                int vis = i < n ? View.VISIBLE : View.GONE;
+                if (t[i].getVisibility() != vis) {
+                    t[i].setVisibility(vis);
+                    d[i].setVisibility(vis);
+                }
+                if (i < n) {
+                    set(t[i], s[2 * i]);
+                    set(d[i], s[2 * i + 1]);
+                }
+            }
         }
 
         void color(int c) {
-            col(t1, c);
-            col(d1, c);
-            col(t2, c);
-            col(d2, c);
+            for (int i = 0; i < MAXP; i++) {
+                col(t[i], c);
+                col(d[i], c);
+            }
+        }
+
+        /** Seconds: re-writes the texts once per second while the lock screen is awake. */
+        final Runnable tick = new Runnable() {
+            @Override public void run() {
+                try {
+                    TextView m = mainRef == null ? null : mainRef.get();
+                    Cfg f = Hook.cfg;
+                    if (m == null || f == null || !f.secs || !Overlay.this.box.isAttachedToWindow()) {
+                        running = false;
+                        return;
+                    }
+                    if (!dozing(m) && Overlay.this.box.getAlpha() > 0f) {
+                        CharSequence[] s = build(Overlay.this.box.getContext(), true);
+                        if (s != null) texts(s);
+                    }
+                    Overlay.this.box.postDelayed(this, 1000 - System.currentTimeMillis() % 1000);
+                } catch (Throwable e) {
+                    running = false;
+                    XposedBridge.log(e);
+                }
+            }
+        };
+
+        void startTick() {
+            if (running) return;
+            running = true;
+            box.post(tick);
         }
     }
 
@@ -319,7 +403,7 @@ public class Lock {
             ViewGroup root = root(main);
             if (root == null) return;
             Overlay o = side.get(main);
-            CharSequence[] s = build(main.getContext());
+            CharSequence[] s = build(main.getContext(), !dozing(main));
             if (s == null) {
                 if (o != null) o.box.setVisibility(View.GONE);
                 if (hidden.remove(main)) main.setAlpha(1f);
@@ -328,19 +412,22 @@ public class Lock {
             float d = main.getResources().getDisplayMetrics().density;
             if (o == null) {
                 o = new Overlay(main.getContext());
+                o.mainRef = new WeakReference<>(main);
                 o.size(userSize(), d);
                 side.put(main, o);
             }
             if (o.box.getParent() != root) {
                 if (o.box.getParent() instanceof ViewGroup) ((ViewGroup) o.box.getParent()).removeView(o.box);
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP);
-                lp.leftMargin = (int) (LEFT_DP * d);
                 root.addView(o.box, lp);
                 XposedBridge.log("TZMod: side clock added to " + root.getClass().getName());
             }
             o.box.setVisibility(View.VISIBLE);
+            o.look();
             o.color(color(main));
             o.texts(s);
+            Cfg cf = Hook.cfg;
+            if (cf != null && cf.secs) o.startTick();
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 
@@ -383,6 +470,7 @@ public class Lock {
                 mode = "below-date";
             }
         }
+        o.look();
         o.size(sz, d);
         if (seen.size() < 8 && seen.add("pos mode=" + mode)) XposedBridge.log("TZMod: pos mode=" + mode);
 
@@ -397,6 +485,18 @@ public class Lock {
         boolean show = main.isShown() && main.getWidth() > 0 && o.box.getHeight() > 0;
         float alpha = show ? al : 0f;
         if (o.box.getAlpha() != alpha) o.box.setAlpha(alpha);
+        Cfg cf = Hook.cfg;
+        int alg = cf == null ? 0 : cf.align;
+        float x = LEFT_DP * d;
+        float rw = root.getWidth();
+        float bw = o.box.getWidth();
+        if (alg == 1) x = (rw - bw) / 2f;
+        else if (alg == 2) x = rw - bw - LEFT_DP * d;
+        if (cf != null) {
+            x += cf.ox * d;
+            top += cf.oy * d;
+        }
+        o.box.setTranslationX(x - o.box.getLeft());
         o.box.setTranslationY(top - o.box.getTop());
     }
 }
