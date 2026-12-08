@@ -1,8 +1,10 @@
 package com.tzmod;
 
 import android.app.Application;
+import android.app.Instrumentation;
 import android.content.ContentResolver;
 import android.text.TextUtils;
+import android.view.View;
 import android.widget.TextView;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -19,7 +21,7 @@ import java.util.TimeZone;
 public class Hook implements IXposedHookLoadPackage {
     static volatile Cfg cfg;
     static volatile TimeZone mainTz;
-    static boolean loaded;
+    static long lastLoad;
 
     @Override
     public void handleLoadPackage(LoadPackageParam p) {
@@ -43,27 +45,31 @@ public class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) { XposedBridge.log(t); }
 
         try {
-            XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam m) {
-                    if (loaded) return;
-                    loaded = true;
-                    try {
-                        load(((Application) m.thisObject).getContentResolver());
-                    } catch (Throwable t) { XposedBridge.log(t); }
-                }
-            });
+            XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate",
+                    Application.class, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam m) {
+                            try {
+                                load(((Application) m.args[0]).getContentResolver());
+                            } catch (Throwable t) { XposedBridge.log(t); }
+                        }
+                    });
         } catch (Throwable t) { XposedBridge.log(t); }
 
         if (p.packageName.equals("com.android.systemui")) hookClock(p.classLoader);
     }
 
-    static void load(ContentResolver r) {
-        cfg = Cfg.read(r);
-        XposedBridge.log("TZMod: cfg on=" + cfg.on + " tz=" + cfg.tz + " sec=" + cfg.secOn + " " + cfg.secTz);
-        if (cfg.on && !cfg.tz.isEmpty()) {
-            mainTz = TimeZone.getTimeZone(cfg.tz);
-            TimeZone.setDefault(mainTz);
-        }
+    static synchronized void load(ContentResolver r) {
+        lastLoad = System.currentTimeMillis();
+        Cfg c = Cfg.read(r);
+        boolean first = cfg == null;
+        cfg = c;
+        TimeZone nz = (c.on && !c.tz.isEmpty()) ? TimeZone.getTimeZone(c.tz) : null;
+        if (first) XposedBridge.log("TZMod: cfg on=" + c.on + " tz=" + c.tz + " sec=" + c.secOn + " " + c.secTz);
+        if (nz == null && mainTz == null) return;
+        if (nz != null && mainTz != null && nz.getID().equals(mainTz.getID())) return;
+        mainTz = nz;
+        TimeZone.setDefault(nz);
+        XposedBridge.log("TZMod: default tz -> " + (nz == null ? "system" : nz.getID()));
     }
 
     static String secText() {
@@ -80,6 +86,10 @@ public class Hook implements IXposedHookLoadPackage {
                     "com.android.systemui.statusbar.policy.Clock", cl);
             int n = XposedBridge.hookAllMethods(clock, "updateClock", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam m) {
+                    try {
+                        if (cfg == null || System.currentTimeMillis() - lastLoad > 2000)
+                            load(((View) m.thisObject).getContext().getContentResolver());
+                    } catch (Throwable t) { XposedBridge.log(t); }
                     TimeZone z = mainTz;
                     if (z == null) return;
                     try { ((Calendar) XposedHelpers.getObjectField(m.thisObject, "mCalendar")).setTimeZone(z); } catch (Throwable ignored) {}
