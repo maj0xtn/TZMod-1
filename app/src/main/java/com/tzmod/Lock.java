@@ -1,5 +1,6 @@
 package com.tzmod;
 
+import android.text.Layout;
 import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.style.RelativeSizeSpan;
@@ -10,7 +11,6 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -28,12 +28,14 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 
 public class Lock {
-    static final String TAG = "tzmod_side";
+    static final String VER = "v4-overlay";
     static final Set<String> seen = new HashSet<>();
+    static final Map<View, TextView> side = new WeakHashMap<>();
     static final Map<View, Pre> tracked = new WeakHashMap<>();
-    static final Set<View> failed = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    static final Set<View> idle = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
 
     static void hook(ClassLoader cl) {
+        XposedBridge.log("TZMod: lock build " + VER);
         try {
             Class<?> clk = XposedHelpers.findClassIfExists("com.android.systemui.shared.clocks.AnimatableClockView", cl);
             if (clk == null) {
@@ -110,104 +112,144 @@ public class Lock {
             final Pre pre = new Pre(main);
             tracked.put(main, pre);
             main.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                public void onViewAttachedToWindow(View v) { v.getViewTreeObserver().addOnPreDrawListener(pre); }
-                public void onViewDetachedFromWindow(View v) { v.getViewTreeObserver().removeOnPreDrawListener(pre); }
+                public void onViewAttachedToWindow(View v) {
+                    v.getViewTreeObserver().addOnPreDrawListener(pre);
+                    idle.remove(v);
+                }
+                public void onViewDetachedFromWindow(View v) {
+                    v.getViewTreeObserver().removeOnPreDrawListener(pre);
+                    TextView tv = side.get(v);
+                    if (tv != null) tv.setAlpha(0f);
+                }
             });
             if (main.isAttachedToWindow()) main.getViewTreeObserver().addOnPreDrawListener(pre);
         }
         refresh(main);
     }
 
-    static TextView find(ViewGroup g, View main) {
-        String tag = TAG + System.identityHashCode(main);
-        for (int i = 0; i < g.getChildCount(); i++) {
-            View c = g.getChildAt(i);
-            if (tag.equals(c.getTag())) return (TextView) c;
+    /** Topmost ViewGroup above v (the window's root view). */
+    static ViewGroup root(View v) {
+        ViewGroup r = null;
+        ViewParent p = v.getParent();
+        while (p != null) {
+            if (p instanceof ViewGroup) r = (ViewGroup) p;
+            p = p.getParent();
         }
-        return null;
+        return r;
     }
 
-    static void chain(TextView main, float d, boolean large) {
-        StringBuilder b = new StringBuilder("TZMod: clock size=" + (int) (main.getTextSize() / d) + "dp large=" + large + " chain:");
+    static void chain(TextView main, ViewGroup root) {
+        float d = main.getResources().getDisplayMetrics().density;
+        StringBuilder b = new StringBuilder("TZMod: clock size=" + (int) (main.getTextSize() / d) + "dp chain:");
         View v = main;
-        for (int i = 0; i < 5 && v != null; i++) {
+        for (int i = 0; i < 6 && v != null; i++) {
             String id;
             try { id = v.getId() == View.NO_ID ? "-" : v.getResources().getResourceEntryName(v.getId()); } catch (Throwable t) { id = "?"; }
             b.append(' ').append(v.getClass().getSimpleName()).append('#').append(id);
             ViewParent p = v.getParent();
             v = p instanceof View ? (View) p : null;
         }
-        if (seen.add(b.toString())) XposedBridge.log(b.toString());
+        b.append(" root=").append(root == null ? "null" : root.getClass().getSimpleName());
+        if (seen.size() < 6 && seen.add(b.toString())) XposedBridge.log(b.toString());
     }
 
-    /** Creates/updates the second clock (text + style) next to the big lock clock. */
+    /** Right edge of the drawn text, in the clock's own pixels. */
+    static float textRight(TextView t) {
+        Layout l = t.getLayout();
+        if (l == null) return t.getWidth();
+        float tw = 0;
+        for (int i = 0; i < l.getLineCount(); i++) tw = Math.max(tw, l.getLineWidth(i));
+        float inner = t.getWidth() - t.getCompoundPaddingLeft() - t.getCompoundPaddingRight();
+        int g = Gravity.getAbsoluteGravity(t.getGravity(), t.getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK;
+        float start;
+        if (g == Gravity.RIGHT) start = inner - tw;
+        else if (g == Gravity.CENTER_HORIZONTAL) start = (inner - tw) / 2f;
+        else start = 0;
+        return t.getCompoundPaddingLeft() + start + tw;
+    }
+
+    /** Creates/updates the second clock (text + style). Layout only changes here, never per frame. */
     static void refresh(TextView main) {
         try {
-            ViewParent vp = main.getParent();
-            if (!(vp instanceof ViewGroup)) return;
-            ViewGroup g = (ViewGroup) vp;
-            float d = main.getResources().getDisplayMetrics().density;
-            boolean large = main.getTextSize() >= 80 * d;
-            chain(main, d, large);
-            TextView tv = find(g, main);
-            CharSequence s = large ? sideText(main) : null;
+            ViewGroup root = root(main);
+            if (root == null) return;
+            chain(main, root);
+            TextView tv = side.get(main);
+            CharSequence s = sideText(main);
             if (s == null) {
                 if (tv != null) tv.setVisibility(View.GONE);
                 return;
             }
             if (tv == null) {
-                if (g instanceof LinearLayout) {
-                    failed.add(main);
-                    XposedBridge.log("TZMod: unsupported parent " + g.getClass().getName());
-                    return;
-                }
                 tv = new TextView(main.getContext());
-                tv.setTag(TAG + System.identityHashCode(main));
-                tv.setId(View.generateViewId());
-                if (g instanceof FrameLayout)
-                    g.addView(tv, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP));
-                else
-                    g.addView(tv, new ViewGroup.LayoutParams(-2, -2));
-                XposedBridge.log("TZMod: side clock added to " + g.getClass().getName());
+                tv.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                tv.setTextDirection(View.TEXT_DIRECTION_LTR);
+                tv.setGravity(Gravity.CENTER_HORIZONTAL);
+                tv.setAlpha(0f);
+                side.put(main, tv);
+            }
+            if (tv.getParent() != root) {
+                if (tv.getParent() instanceof ViewGroup) ((ViewGroup) tv.getParent()).removeView(tv);
+                root.addView(tv, new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP));
+                XposedBridge.log("TZMod: side clock added to " + root.getClass().getName());
             }
             tv.setVisibility(View.VISIBLE);
             tv.setTypeface(main.getTypeface());
             try { tv.setFontVariationSettings(main.getFontVariationSettings()); } catch (Throwable ignored) {}
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
-            tv.setTextColor(main.getCurrentTextColor());
             tv.setLineSpacing(main.getLineSpacingExtra(), main.getLineSpacingMultiplier());
             tv.setLetterSpacing(main.getLetterSpacing());
             tv.setIncludeFontPadding(main.getIncludeFontPadding());
-            tv.setGravity(Gravity.CENTER_HORIZONTAL);
-            tv.setText(s);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
+            tv.setTextColor(main.getCurrentTextColor());
+            if (!tv.getText().toString().equals(s.toString())) tv.setText(s);
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 
-    /** Runs before every draw: follows the main clock's position, alpha, scale and visibility. */
+    /** Runs before every draw: places the second clock next to the main one (transform only, no relayout). */
     static void sync(TextView main) {
-        ViewParent vp = main.getParent();
-        if (!(vp instanceof ViewGroup)) return;
-        ViewGroup g = (ViewGroup) vp;
-        TextView tv = find(g, main);
-        if (tv == null) {
-            Cfg f = Hook.cfg;
-            if (f != null && f.secOn && !failed.contains(main)) refresh(main);
-            return;
+        ViewGroup root = root(main);
+        if (root == null) return;
+        TextView tv = side.get(main);
+        if (tv == null || tv.getParent() != root) {
+            if (idle.add(main)) { refresh(main); tv = side.get(main); }
+            if (tv == null || tv.getParent() != root) return;
         }
         if (tv.getVisibility() == View.GONE) return;
+
+        if (tv.getTextSize() != main.getTextSize()) tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
+        if (tv.getCurrentTextColor() != main.getCurrentTextColor()) tv.setTextColor(main.getCurrentTextColor());
+
         float d = main.getResources().getDisplayMetrics().density;
         float gap = 12 * d;
-        tv.setVisibility(main.getVisibility() == View.VISIBLE ? View.VISIBLE : View.INVISIBLE);
+        int[] a = new int[2];
+        int[] b = new int[2];
+        main.getLocationInWindow(a);
+        root.getLocationInWindow(b);
+
+        float sx = 1f, sy = 1f, al = 1f;
+        View v = main;
+        while (v != null && v != root) {
+            sx *= v.getScaleX();
+            sy *= v.getScaleY();
+            al *= v.getAlpha();
+            ViewParent p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+
+        boolean show = main.isShown() && main.getWidth() > 0 && tv.getWidth() > 0 && tv.getHeight() > 0;
+        float left = (a[0] - b[0]) + textRight(main) * sx + gap;
+        float cy = (a[1] - b[1]) + main.getHeight() * sy / 2f;
+        float avail = root.getWidth() - left - gap;
+        float w = tv.getWidth() * sx;
         float fit = 1f;
-        int w = tv.getWidth();
-        float avail = g.getWidth() - (main.getRight() + gap) - gap;
-        if (w > 0 && avail > 0 && w > avail) fit = Math.max(0.4f, avail / w);
-        tv.setPivotX(0);
+        if (avail > 0 && w > avail) fit = Math.max(0.4f, avail / w);
+
+        tv.setPivotX(0f);
         tv.setPivotY(tv.getHeight() / 2f);
-        tv.setScaleX(main.getScaleX() * fit);
-        tv.setScaleY(main.getScaleY() * fit);
-        tv.setAlpha(main.getAlpha());
-        tv.setTranslationX(main.getRight() + gap + main.getTranslationX() - tv.getLeft());
-        tv.setTranslationY(main.getTop() + (main.getHeight() - tv.getHeight()) / 2f + main.getTranslationY() - tv.getTop());
+        tv.setScaleX(sx * fit);
+        tv.setScaleY(sy * fit);
+        tv.setAlpha(show ? al : 0f);
+        tv.setTranslationX(left - tv.getLeft());
+        tv.setTranslationY(cy - (tv.getTop() + tv.getHeight() / 2f));
     }
 }
