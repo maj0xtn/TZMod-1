@@ -1,8 +1,11 @@
 package com.tzmod;
 
-import android.text.Layout;
-import android.text.SpannableString;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.format.DateFormat;
 import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -20,7 +23,6 @@ import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -28,11 +30,16 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 
 public class Lock {
-    static final String VER = "v4-overlay";
-    static final Set<String> seen = new HashSet<>();
+    static final String VER = "v6-top";
+    static final float TIME_DP = 40f;   // size of the clocks
+    static final float LEFT_DP = 28f;   // distance from left edge
+    static final float TOP_DP = 100f;   // distance from top edge
+
     static final Map<View, TextView> side = new WeakHashMap<>();
     static final Map<View, Pre> tracked = new WeakHashMap<>();
     static final Set<View> idle = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    static final Set<View> hidden = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    static boolean colorLogged = false;
 
     static void hook(ClassLoader cl) {
         XposedBridge.log("TZMod: lock build " + VER);
@@ -75,26 +82,44 @@ public class Lock {
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 
-    static String city(Cfg f) {
-        if (!f.secLabel.isEmpty()) return f.secLabel;
-        String id = f.secTz;
+    static String city(String id) {
         return id.substring(id.lastIndexOf('/') + 1).replace('_', ' ');
     }
 
-    static CharSequence sideText(TextView main) {
+    static void addRow(SpannableStringBuilder b, TimeZone z, boolean h24, String label) {
+        SimpleDateFormat df = new SimpleDateFormat(h24 ? "HH:mm" : "hh:mm", Locale.getDefault());
+        df.setTimeZone(z);
+        b.append(df.format(new Date())).append("  ");
+        int cs = b.length();
+        b.append(label);
+        b.setSpan(new RelativeSizeSpan(0.38f), cs, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** Two rows: main time zone, then the second one. Null when the feature is off. */
+    static CharSequence buildText(TextView main) {
         Cfg f = Hook.cfg;
         if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
-        boolean stacked = main.getText().toString().contains("\n");
-        TimeZone z = TimeZone.getTimeZone(f.secTz);
-        SimpleDateFormat h = new SimpleDateFormat(f.sec24 ? "HH" : "hh", Locale.getDefault());
-        SimpleDateFormat mm = new SimpleDateFormat("mm", Locale.getDefault());
-        h.setTimeZone(z);
-        mm.setTimeZone(z);
-        Date now = new Date();
-        String t = h.format(now) + (stacked ? "\n" : ":") + mm.format(now);
-        SpannableString s = new SpannableString(t + "\n" + city(f));
-        s.setSpan(new RelativeSizeSpan(0.25f), t.length() + 1, s.length(), 0);
-        return s;
+        TimeZone mz = Hook.mainTz != null ? Hook.mainTz : TimeZone.getDefault();
+        TimeZone sz = TimeZone.getTimeZone(f.secTz);
+        boolean h24 = DateFormat.is24HourFormat(main.getContext());
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        addRow(b, mz, h24, city(mz.getID()));
+        b.append('\n');
+        addRow(b, sz, f.sec24, f.secLabel.isEmpty() ? city(f.secTz) : f.secLabel);
+        return b;
+    }
+
+    /** The theme color the system clock uses (it keeps it in private fields). */
+    static int color(TextView main) {
+        try {
+            boolean doz = XposedHelpers.getBooleanField(main, "isDozing");
+            int c = XposedHelpers.getIntField(main, doz ? "dozingColor" : "lockScreenColor");
+            if (!colorLogged) { colorLogged = true; XposedBridge.log("TZMod: clock color via fields ok"); }
+            return c;
+        } catch (Throwable t) {
+            if (!colorLogged) { colorLogged = true; XposedBridge.log("TZMod: clock color fields missing, using white"); }
+            return Color.WHITE;
+        }
     }
 
     static class Pre implements ViewTreeObserver.OnPreDrawListener {
@@ -138,74 +163,45 @@ public class Lock {
         return r;
     }
 
-    static void chain(TextView main, ViewGroup root) {
-        float d = main.getResources().getDisplayMetrics().density;
-        StringBuilder b = new StringBuilder("TZMod: clock size=" + (int) (main.getTextSize() / d) + "dp chain:");
-        View v = main;
-        for (int i = 0; i < 6 && v != null; i++) {
-            String id;
-            try { id = v.getId() == View.NO_ID ? "-" : v.getResources().getResourceEntryName(v.getId()); } catch (Throwable t) { id = "?"; }
-            b.append(' ').append(v.getClass().getSimpleName()).append('#').append(id);
-            ViewParent p = v.getParent();
-            v = p instanceof View ? (View) p : null;
-        }
-        b.append(" root=").append(root == null ? "null" : root.getClass().getSimpleName());
-        if (seen.size() < 6 && seen.add(b.toString())) XposedBridge.log(b.toString());
-    }
-
-    /** Right edge of the drawn text, in the clock's own pixels. */
-    static float textRight(TextView t) {
-        Layout l = t.getLayout();
-        if (l == null) return t.getWidth();
-        float tw = 0;
-        for (int i = 0; i < l.getLineCount(); i++) tw = Math.max(tw, l.getLineWidth(i));
-        float inner = t.getWidth() - t.getCompoundPaddingLeft() - t.getCompoundPaddingRight();
-        int g = Gravity.getAbsoluteGravity(t.getGravity(), t.getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK;
-        float start;
-        if (g == Gravity.RIGHT) start = inner - tw;
-        else if (g == Gravity.CENTER_HORIZONTAL) start = (inner - tw) / 2f;
-        else start = 0;
-        return t.getCompoundPaddingLeft() + start + tw;
-    }
-
-    /** Creates/updates the second clock (text + style). Layout only changes here, never per frame. */
+    /** Creates/updates the overlay clock (text + style). */
     static void refresh(TextView main) {
         try {
             ViewGroup root = root(main);
             if (root == null) return;
-            chain(main, root);
             TextView tv = side.get(main);
-            CharSequence s = sideText(main);
+            CharSequence s = buildText(main);
             if (s == null) {
                 if (tv != null) tv.setVisibility(View.GONE);
+                if (hidden.remove(main)) main.setAlpha(1f);
                 return;
             }
+            float d = main.getResources().getDisplayMetrics().density;
             if (tv == null) {
                 tv = new TextView(main.getContext());
                 tv.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
                 tv.setTextDirection(View.TEXT_DIRECTION_LTR);
-                tv.setGravity(Gravity.CENTER_HORIZONTAL);
+                tv.setGravity(Gravity.LEFT);
+                tv.setIncludeFontPadding(false);
+                tv.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, TIME_DP);
                 tv.setAlpha(0f);
                 side.put(main, tv);
             }
             if (tv.getParent() != root) {
                 if (tv.getParent() instanceof ViewGroup) ((ViewGroup) tv.getParent()).removeView(tv);
-                root.addView(tv, new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP));
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP);
+                lp.leftMargin = (int) (LEFT_DP * d);
+                lp.topMargin = (int) (TOP_DP * d);
+                root.addView(tv, lp);
                 XposedBridge.log("TZMod: side clock added to " + root.getClass().getName());
             }
             tv.setVisibility(View.VISIBLE);
-            tv.setTypeface(main.getTypeface());
-            try { tv.setFontVariationSettings(main.getFontVariationSettings()); } catch (Throwable ignored) {}
-            tv.setLineSpacing(main.getLineSpacingExtra(), main.getLineSpacingMultiplier());
-            tv.setLetterSpacing(main.getLetterSpacing());
-            tv.setIncludeFontPadding(main.getIncludeFontPadding());
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
-            tv.setTextColor(main.getCurrentTextColor());
+            tv.setTextColor(color(main));
             if (!tv.getText().toString().equals(s.toString())) tv.setText(s);
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 
-    /** Runs before every draw: places the second clock next to the main one (transform only, no relayout). */
+    /** Runs before every draw: hides the system clock and follows its visibility/alpha. */
     static void sync(TextView main) {
         ViewGroup root = root(main);
         if (root == null) return;
@@ -216,40 +212,21 @@ public class Lock {
         }
         if (tv.getVisibility() == View.GONE) return;
 
-        if (tv.getTextSize() != main.getTextSize()) tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
-        if (tv.getCurrentTextColor() != main.getCurrentTextColor()) tv.setTextColor(main.getCurrentTextColor());
+        if (main.getAlpha() != 0f) { main.setAlpha(0f); hidden.add(main); }
 
-        float d = main.getResources().getDisplayMetrics().density;
-        float gap = 12 * d;
-        int[] a = new int[2];
-        int[] b = new int[2];
-        main.getLocationInWindow(a);
-        root.getLocationInWindow(b);
+        int c = color(main);
+        if (tv.getCurrentTextColor() != c) tv.setTextColor(c);
 
-        float sx = 1f, sy = 1f, al = 1f;
-        View v = main;
+        float al = 1f;
+        ViewParent p = main.getParent();
+        View v = p instanceof View ? (View) p : null;
         while (v != null && v != root) {
-            sx *= v.getScaleX();
-            sy *= v.getScaleY();
             al *= v.getAlpha();
-            ViewParent p = v.getParent();
+            p = v.getParent();
             v = p instanceof View ? (View) p : null;
         }
-
-        boolean show = main.isShown() && main.getWidth() > 0 && tv.getWidth() > 0 && tv.getHeight() > 0;
-        float left = (a[0] - b[0]) + textRight(main) * sx + gap;
-        float cy = (a[1] - b[1]) + main.getHeight() * sy / 2f;
-        float avail = root.getWidth() - left - gap;
-        float w = tv.getWidth() * sx;
-        float fit = 1f;
-        if (avail > 0 && w > avail) fit = Math.max(0.4f, avail / w);
-
-        tv.setPivotX(0f);
-        tv.setPivotY(tv.getHeight() / 2f);
-        tv.setScaleX(sx * fit);
-        tv.setScaleY(sy * fit);
-        tv.setAlpha(show ? al : 0f);
-        tv.setTranslationX(left - tv.getLeft());
-        tv.setTranslationY(cy - (tv.getTop() + tv.getHeight() / 2f));
+        boolean show = main.isShown() && main.getWidth() > 0;
+        float a = show ? al : 0f;
+        if (tv.getAlpha() != a) tv.setAlpha(a);
     }
 }
