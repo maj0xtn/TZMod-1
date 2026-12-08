@@ -13,12 +13,16 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 
 public class Hook implements IXposedHookLoadPackage {
+    // separator between the two times / dates (thin spaces = tighter)
+    static final String SEP = "\u2009|\u2009";
+
     static volatile Cfg cfg;
     static volatile TimeZone mainTz;
     static long lastLoad;
@@ -55,7 +59,11 @@ public class Hook implements IXposedHookLoadPackage {
                     });
         } catch (Throwable t) { XposedBridge.log(t); }
 
-        if (p.packageName.equals("com.android.systemui")) { hookClock(p.classLoader); Lock.hook(p.classLoader); }
+        if (p.packageName.equals("com.android.systemui")) {
+            hookClock(p.classLoader);
+            hookDate(p.classLoader);
+            Lock.hook(p.classLoader);
+        }
     }
 
     static synchronized void load(ContentResolver r) {
@@ -77,7 +85,14 @@ public class Hook implements IXposedHookLoadPackage {
         if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
         SimpleDateFormat sdf = new SimpleDateFormat(f.sec24 ? "HH:mm" : "h:mm a", Locale.getDefault());
         sdf.setTimeZone(TimeZone.getTimeZone(f.secTz));
-        return " | " + sdf.format(new Date()) + (f.secLabel.isEmpty() ? "" : " " + f.secLabel);
+        return SEP + sdf.format(new Date()) + (f.secLabel.isEmpty() ? "" : " " + f.secLabel);
+    }
+
+    /** Second zone's date for the notification panel (no year, Shamsi for Tehran). */
+    static String secDate() {
+        Cfg f = cfg;
+        if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
+        return SEP + Lock.dateLine(TimeZone.getTimeZone(f.secTz), new Date(), false);
     }
 
     static void hookClock(ClassLoader cl) {
@@ -102,13 +117,51 @@ public class Hook implements IXposedHookLoadPackage {
                         if (s == null) return;
                         TextView tv = (TextView) m.thisObject;
                         CharSequence cur = tv.getText();
-                        int i = cur.toString().indexOf(" | ");
+                        int i = cur.toString().indexOf(SEP);
                         if (i >= 0) cur = cur.subSequence(0, i);
                         tv.setText(TextUtils.concat(cur, s));
                     } catch (Throwable t) { XposedBridge.log(t); }
                 }
             }).size();
             XposedBridge.log("TZMod: hooked updateClock x" + n);
+        } catch (Throwable t) { XposedBridge.log(t); }
+    }
+
+    /** Appends the second zone's date to the date line of the notification panel. */
+    static void hookDate(ClassLoader cl) {
+        try {
+            ArrayList<Class<?>> l = new ArrayList<>();
+            for (String n : new String[]{
+                    "com.android.systemui.statusbar.policy.VariableDateView",
+                    "com.android.systemui.statusbar.policy.DateView"}) {
+                Class<?> c = XposedHelpers.findClassIfExists(n, cl);
+                if (c != null) l.add(c);
+            }
+            if (l.isEmpty()) {
+                XposedBridge.log("TZMod: panel date class not found");
+                return;
+            }
+            final Class<?>[] cs = l.toArray(new Class<?>[0]);
+            XposedHelpers.findAndHookMethod(TextView.class, "setText", CharSequence.class,
+                    TextView.BufferType.class, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam m) {
+                            try {
+                                boolean hit = false;
+                                for (Class<?> c : cs) {
+                                    if (c.isInstance(m.thisObject)) { hit = true; break; }
+                                }
+                                if (!hit) return;
+                                CharSequence t = (CharSequence) m.args[0];
+                                if (t == null) return;
+                                String s = secDate();
+                                if (s == null) return;
+                                int i = t.toString().indexOf(SEP);
+                                if (i >= 0) t = t.subSequence(0, i);
+                                m.args[0] = TextUtils.concat(t, s);
+                            } catch (Throwable e) { XposedBridge.log(e); }
+                        }
+                    });
+            XposedBridge.log("TZMod: hooked panel date, classes=" + l.size());
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 }
