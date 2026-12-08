@@ -1,12 +1,13 @@
 package com.tzmod;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.style.RelativeSizeSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
@@ -19,8 +20,10 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 public class Lock {
+    static final String TAG = "tzmod_side";
+    static boolean logged;
+
     static void hook(ClassLoader cl) {
-        side(cl);
         try {
             Class<?> clk = XposedHelpers.findClassIfExists("com.android.systemui.shared.clocks.AnimatableClockView", cl);
             if (clk == null) XposedBridge.log("TZMod: lock clock class not found");
@@ -29,6 +32,9 @@ public class Lock {
                     TimeZone z = Hook.mainTz;
                     if (z == null) return;
                     try { ((Calendar) XposedHelpers.getObjectField(m.thisObject, "time")).setTimeZone(z); } catch (Throwable ignored) {}
+                }
+                @Override protected void afterHookedMethod(MethodHookParam m) {
+                    side((TextView) m.thisObject);
                 }
             }).size());
         } catch (Throwable t) { XposedBridge.log(t); }
@@ -57,51 +63,63 @@ public class Lock {
         return id.substring(id.lastIndexOf('/') + 1).replace('_', ' ');
     }
 
-    static CharSequence sideText() {
+    static CharSequence sideText(TextView main) {
         Cfg f = Hook.cfg;
         if (f == null || !f.secOn || f.secTz.isEmpty()) return null;
-        SimpleDateFormat sdf = new SimpleDateFormat(f.sec24 ? "HH:mm" : "h:mm", Locale.getDefault());
-        sdf.setTimeZone(TimeZone.getTimeZone(f.secTz));
-        String t = sdf.format(new Date());
+        boolean stacked = main.getText().toString().contains("\n");
+        TimeZone z = TimeZone.getTimeZone(f.secTz);
+        SimpleDateFormat h = new SimpleDateFormat(f.sec24 ? "HH" : "hh", Locale.getDefault());
+        SimpleDateFormat mm = new SimpleDateFormat("mm", Locale.getDefault());
+        h.setTimeZone(z);
+        mm.setTimeZone(z);
+        Date now = new Date();
+        String t = h.format(now) + (stacked ? "\n" : ":") + mm.format(now);
         SpannableString s = new SpannableString(t + "\n" + city(f));
-        s.setSpan(new RelativeSizeSpan(0.5f), t.length() + 1, s.length(), 0);
+        s.setSpan(new RelativeSizeSpan(0.25f), t.length() + 1, s.length(), 0);
         return s;
     }
 
-    /** Adds a second clock + city name beside the big lock screen clock. */
-    static void side(ClassLoader cl) {
+    /** Puts a copy of the big lock clock (other time zone + city) beside it. */
+    static void side(TextView main) {
         try {
-            Class<?> sw = XposedHelpers.findClassIfExists("com.android.keyguard.KeyguardClockSwitch", cl);
-            if (sw == null) { XposedBridge.log("TZMod: KeyguardClockSwitch not found"); return; }
-            XposedBridge.log("TZMod: hooked clock switch x" + XposedBridge.hookAllMethods(sw, "onFinishInflate", new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam m) {
-                    try {
-                        View root = (View) m.thisObject;
-                        Context ctx = root.getContext();
-                        int id = ctx.getResources().getIdentifier("lockscreen_clock_view_large", "id", "com.android.systemui");
-                        View f = id == 0 ? null : root.findViewById(id);
-                        if (!(f instanceof FrameLayout)) { XposedBridge.log("TZMod: large clock frame not found, id=" + id); return; }
-                        final TextView tv = new TextView(ctx);
-                        tv.setTextColor(Color.WHITE);
-                        tv.setTextSize(28);
-                        tv.setGravity(Gravity.CENTER_HORIZONTAL);
-                        tv.setShadowLayer(6, 0, 0, 0x99000000);
-                        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
-                        lp.setMarginEnd((int) (24 * ctx.getResources().getDisplayMetrics().density));
-                        ((FrameLayout) f).addView(tv, lp);
-                        Runnable r = new Runnable() {
-                            public void run() {
-                                CharSequence s = sideText();
-                                tv.setVisibility(s == null ? View.GONE : View.VISIBLE);
-                                if (s != null) tv.setText(s);
-                                tv.postDelayed(this, 5000);
-                            }
-                        };
-                        tv.post(r);
-                        XposedBridge.log("TZMod: side clock added");
-                    } catch (Throwable t) { XposedBridge.log(t); }
-                }
-            }).size());
+            ViewParent vp = main.getParent();
+            if (!(vp instanceof FrameLayout)) {
+                if (!logged) { logged = true; XposedBridge.log("TZMod: clock parent is " + vp); }
+                return;
+            }
+            FrameLayout frame = (FrameLayout) vp;
+            Context ctx = main.getContext();
+            float d = ctx.getResources().getDisplayMetrics().density;
+            int lid = ctx.getResources().getIdentifier("lockscreen_clock_view_large", "id", "com.android.systemui");
+            boolean large = (lid != 0 && frame.getId() == lid) || main.getTextSize() >= 64 * d;
+            TextView tv = null;
+            for (int i = 0; i < frame.getChildCount(); i++) {
+                View c = frame.getChildAt(i);
+                if (TAG.equals(c.getTag())) tv = (TextView) c;
+            }
+            CharSequence s = large ? sideText(main) : null;
+            if (s == null) {
+                if (tv != null) tv.setVisibility(View.GONE);
+                return;
+            }
+            if (tv == null) {
+                tv = new TextView(ctx);
+                tv.setTag(TAG);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+                lp.setMarginEnd((int) (24 * d));
+                frame.addView(tv, lp);
+                XposedBridge.log("TZMod: side clock added to " + frame.getClass().getName());
+            }
+            tv.setVisibility(View.VISIBLE);
+            tv.setTypeface(main.getTypeface());
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, main.getTextSize());
+            tv.setTextColor(main.getCurrentTextColor());
+            tv.setLineSpacing(main.getLineSpacingExtra(), main.getLineSpacingMultiplier());
+            tv.setLetterSpacing(main.getLetterSpacing());
+            tv.setIncludeFontPadding(main.getIncludeFontPadding());
+            try { tv.setFontVariationSettings(main.getFontVariationSettings()); } catch (Throwable ignored) {}
+            tv.setGravity(Gravity.CENTER_HORIZONTAL);
+            tv.setText(s);
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 }
