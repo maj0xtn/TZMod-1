@@ -55,7 +55,7 @@ public class Hook implements IXposedHookLoadPackage {
                     });
         } catch (Throwable t) { XposedBridge.log(t); }
 
-        if (p.packageName.equals("com.android.systemui")) hookClock(p.classLoader);
+        if (p.packageName.equals("com.android.systemui")) { hookClock(p.classLoader); Lock.hook(p.classLoader); }
     }
 
     static synchronized void load(ContentResolver r) {
