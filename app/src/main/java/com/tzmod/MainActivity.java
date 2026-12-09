@@ -15,7 +15,9 @@ import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -57,7 +59,7 @@ public class MainActivity extends Activity {
     Switch swOn;
     TextView[] btnX = new TextView[X];
     EditText[] etX = new EditText[X];
-    LinearLayout[] rowX = new LinearLayout[X];
+    Switch[] swShow = new Switch[X + 1];
     LinearLayout faceHolder;
     Chips colChips;
     final ArrayList<Runnable> upd = new ArrayList<>();
@@ -314,6 +316,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         c = Cfg.read(getContentResolver());
+        // every clock slot is always available; a slot shows when it has a time zone and its switch is on
+        c.secOn = true;
+        c.cnt = X;
         Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
@@ -419,25 +424,22 @@ public class MainActivity extends Activity {
         add(kStyle, label("Alignment", 13, TXT2, false), 14);
         chips(kStyle, Cfg.ALIGNS, c.align, v -> { c.align = v; changed(); }, false, 6);
 
-        // zones
-        LinearLayout kZ = card("Time zones", "Main clock and up to three extra clocks");
+        // clocks: four slots
+        LinearLayout kZ = card("Clocks", "Up to four clocks. Pick a time zone for each one and choose which of them show on the lock screen.");
+        add(kZ, label("Clock 1  \u00B7  main", 14, ACC, true), 14);
         swOn = sw(kZ, "Override the main time zone", "Status bar, lock screen, shade and launcher", c.on, v -> {
             c.on = v;
             changed();
         });
         btnTz = button("", false, v -> pick(-1));
         add(kZ, btnTz, 10);
-        slider(kZ, "Extra clocks", 0, X, c.secOn ? Math.min(c.cnt, X) : 0, "", v -> {
-            c.cnt = v;
-            c.secOn = v > 0;
-            updateRows();
-            changed();
-        });
+        swShow[0] = sw(kZ, "Show on the lock screen", null, (c.lkMask & 1) != 0, v -> setBit(0, v));
         for (int i = 0; i < X; i++) {
             final int k = i;
-            LinearLayout row = vbox();
+            add(kZ, label("Clock " + (i + 2), 14, ACC, true), 18);
             btnX[i] = button("", false, v -> pick(k));
-            etX[i] = input("Label for clock " + (i + 1) + ", e.g. LON");
+            add(kZ, btnX[i], 8);
+            etX[i] = input("Label, e.g. LON");
             etX[i].setText(c.xlbl[i]);
             etX[i].addTextChangedListener(new TextWatcher() {
                 public void beforeTextChanged(CharSequence s, int a, int b, int n) {}
@@ -447,17 +449,15 @@ public class MainActivity extends Activity {
                     changed();
                 }
             });
-            add(row, btnX[i], 0);
-            add(row, etX[i], 6);
-            rowX[i] = row;
-            add(kZ, row, 10);
+            add(kZ, etX[i], 8);
+            swShow[i + 1] = sw(kZ, "Show on the lock screen", null, (c.lkMask & (2 << i)) != 0, v -> setBit(k + 1, v));
         }
+        add(kZ, label("Options", 14, ACC, true), 18);
         sw(kZ, "24-hour format (extra clocks)", null, c.sec24, v -> { c.sec24 = v; changed(); });
         sw(kZ, "Show seconds", "Lock screen and status bar", c.secs, v -> { c.secs = v; changed(); });
         sw(kZ, "Also in the status bar and shade", null, c.sbOn, v -> { c.sbOn = v; changed(); });
         slider(kZ, "Extra clocks in the status bar", 1, X, c.sbCnt, "", v -> { c.sbCnt = v; changed(); });
         updateTzButtons();
-        updateRows();
 
         // typography
         LinearLayout kT = card("Size and type", "Everything that controls how big the text is");
@@ -551,8 +551,10 @@ public class MainActivity extends Activity {
             btnX[i].setText(c.xtz[i].isEmpty() ? "Choose time zone for clock " + (i + 1) : c.xtz[i]);
     }
 
-    void updateRows() {
-        for (int i = 0; i < X; i++) rowX[i].setVisibility(i < c.cnt && c.secOn ? View.VISIBLE : View.GONE);
+    /** Lock screen switch of a clock slot: 0 = main, 1..3 = extra clocks. */
+    void setBit(int bit, boolean on) {
+        c.lkMask = on ? (c.lkMask | (1 << bit)) : (c.lkMask & ~(1 << bit));
+        changed();
     }
 
     /** Any change: refresh the preview and (live mode) write the settings after a short pause. */
@@ -594,7 +596,7 @@ public class MainActivity extends Activity {
             s.append("\nMain (").append(c.tz).append("): ").append(f.format(new Date()));
         }
         for (int i = 0; i < X; i++) {
-            if (c.xtz[i].isEmpty() || !c.secOn || i >= c.cnt) continue;
+            if (c.xtz[i].isEmpty()) continue;
             f.setTimeZone(TimeZone.getTimeZone(c.xtz[i]));
             s.append("\nClock ").append(i + 1).append(" (").append(c.xtz[i]).append("): ").append(f.format(new Date()));
         }
@@ -606,12 +608,10 @@ public class MainActivity extends Activity {
     ArrayList<String[]> zoneList() {
         ArrayList<String[]> z = new ArrayList<>();
         String mid = c.on && !c.tz.isEmpty() ? c.tz : TimeZone.getDefault().getID();
-        if (c.mode == 1) z.add(new String[]{mid, city(mid)});
-        if (c.secOn) {
-            for (int i = 0; i < c.cnt && i < X; i++) {
-                if (c.xtz[i].isEmpty()) continue;
-                z.add(new String[]{c.xtz[i], c.xlbl[i].isEmpty() ? city(c.xtz[i]) : c.xlbl[i]});
-            }
+        if (c.mode == 1 && (c.lkMask & 1) != 0) z.add(new String[]{mid, city(mid)});
+        for (int i = 0; i < X; i++) {
+            if ((c.lkMask & (2 << i)) == 0 || c.xtz[i].isEmpty()) continue;
+            z.add(new String[]{c.xtz[i], c.xlbl[i].isEmpty() ? city(c.xtz[i]) : c.xlbl[i]});
         }
         return z;
     }
@@ -647,7 +647,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (z.isEmpty()) {
-            previewBox.addView(label("No extra clock yet. Raise \"Extra clocks\" and choose a time zone.", 13, TXT2, false));
+            previewBox.addView(label("Nothing to show yet. Choose a time zone for a clock and switch it on.", 13, TXT2, false));
             return;
         }
         int n = Math.min(z.size(), 3);
@@ -733,8 +733,8 @@ public class MainActivity extends Activity {
                 if (sc) box.addView(cd);
                 box.addView(tt);
                 if (sd) box.addView(dd);
-                box.setBackground(glass(20, 0x40, 0x14, 0x66));
-                box.setPadding(dp(14), dp(12), dp(14), dp(12));
+                box.setBackground(new LayerDrawable(new Drawable[]{solid(0x40000000, 22), glass(22, 0x38, 0x0D, 0x59)}));
+                box.setPadding(dp(16), dp(14), dp(16), dp(14));
                 upd.add(new Runnable() {
                     public void run() {
                         cd.setText(label);
@@ -828,8 +828,16 @@ public class MainActivity extends Activity {
         lv.setAdapter(ad);
         box.addView(search);
         box.addView(lv, new LinearLayout.LayoutParams(-1, dp(380)));
-        final AlertDialog d = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("Time zone").setView(box).create();
+        AlertDialog.Builder bld = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Time zone").setView(box);
+        if (which >= 0) {
+            bld.setNeutralButton("Clear", (dlg, w2) -> {
+                c.xtz[which] = "";
+                updateTzButtons();
+                changed();
+            });
+        }
+        final AlertDialog d = bld.create();
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int n) {}
             public void onTextChanged(CharSequence s, int a, int b, int n) {}
@@ -848,8 +856,12 @@ public class MainActivity extends Activity {
                 c.tz = zone;
                 c.on = true;
                 swOn.setChecked(true);
+                swShow[0].setChecked(true);
+                c.lkMask |= 1;
             } else {
                 c.xtz[which] = zone;
+                swShow[which + 1].setChecked(true);
+                c.lkMask |= 2 << which;
             }
             d.dismiss();
             updateTzButtons();
@@ -933,12 +945,13 @@ public class MainActivity extends Activity {
         StringBuilder b = new StringBuilder();
         put(b, Cfg.K_ON, c.on ? "1" : "0");
         put(b, Cfg.K_TZ, c.tz.isEmpty() ? "-" : c.tz);
-        put(b, Cfg.K_SON, c.secOn ? "1" : "0");
+        put(b, Cfg.K_SON, "1");
         put(b, Cfg.K_S24, c.sec24 ? "1" : "0");
         put(b, Cfg.K_SB, c.sbOn ? "1" : "0");
         put(b, Cfg.K_LK, "1");
         put(b, Cfg.K_SECS, c.secs ? "1" : "0");
-        put(b, Cfg.K_CNT, String.valueOf(c.cnt));
+        put(b, Cfg.K_CNT, String.valueOf(X));
+        put(b, Cfg.K_LKMASK, String.valueOf(c.lkMask));
         put(b, Cfg.K_SBCNT, String.valueOf(c.sbCnt));
         for (int i = 0; i < X; i++) {
             put(b, Cfg.kTz(i), c.xtz[i].isEmpty() ? "-" : c.xtz[i]);

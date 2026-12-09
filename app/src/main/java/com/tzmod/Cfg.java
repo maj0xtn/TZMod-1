@@ -26,6 +26,8 @@ public class Cfg {
             K_SHADOW = "tzmod_shadow";
     public static final String K_CAL = "tzmod_cal", K_PDIG = "tzmod_pdig",
             K_SDATE = "tzmod_show_date", K_SCITY = "tzmod_show_city";
+    /** Which clocks show on the lock screen: bit 0 = main clock, bits 1..3 = extra clocks 1..3. */
+    public static final String K_LKMASK = "tzmod_lk_mask";
     public static final String K_FDOT = "tzmod_f_dot", K_FDELTA = "tzmod_f_delta", K_FDST = "tzmod_f_dst",
             K_FDIM = "tzmod_f_dim", K_FDRIFT = "tzmod_f_drift";
 
@@ -65,6 +67,8 @@ public class Cfg {
 
     // new
     public int mode = 1, style = 0, face = 0;
+    /** Per-clock lock screen switches (see K_LKMASK). */
+    public int lkMask = 1;
     public int dscale = DPCT_DEF, cscale = CPCT_DEF, lsp = 0;
     public int colm = 0, color = 0xFFFFFFFF, alpha = ALPHA_MAX;
     public boolean shadow, pdig, showDate = true, showCity = true;
@@ -145,6 +149,15 @@ public class Cfg {
         // lock screen mode: when never set, keep the old behaviour (my clocks only if extra clocks were on)
         String m = get(r, K_MODE, "");
         c.mode = m.isEmpty() ? (c.secOn ? 1 : 0) : num(m, 1, 0, MODES.length - 1);
+        // which clocks show: when never set, derive it from the old settings (main + the first `cnt` extras)
+        String lm = get(r, K_LKMASK, "");
+        if (lm.isEmpty()) {
+            int mk = 1;
+            if (c.secOn) for (int i = 0; i < c.cnt && i < MAX_EXTRA; i++) mk |= 2 << i;
+            c.lkMask = mk;
+        } else {
+            c.lkMask = num(lm, 1, 0, 15);
+        }
         c.style = num(get(r, K_STYLE, "0"), 0, 0, STYLES.length - 1);
         c.face = num(get(r, K_FACE, "0"), 0, 0, FACES.length - 1);
         c.dscale = num(get(r, K_DPCT, "" + DPCT_DEF), DPCT_DEF, DPCT_MIN, DPCT_MAX);
