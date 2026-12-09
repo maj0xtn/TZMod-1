@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -264,23 +265,39 @@ public class Lock {
         return Math.floorDiv(t + z.getOffset(t), 86400000L);
     }
 
-    /** "DST 3d" when the zone changes its UTC offset within two weeks, else "". */
+    static long dstMin = -1;
+    static final Map<String, String> dstCache = new HashMap<>();
+
+    /** "DST 3d" when the zone's UTC offset changes within two weeks, else "". Cached per minute. */
     static String dst(TimeZone z, long now) {
-        try {
-            android.icu.util.TimeZone t = android.icu.util.TimeZone.getTimeZone(z.getID());
-            if (!(t instanceof android.icu.util.BasicTimeZone)) return "";
-            android.icu.util.TimeZoneTransition tr =
-                    ((android.icu.util.BasicTimeZone) t).getNextTransition(now, false);
-            if (tr == null) return "";
-            long days = (tr.getTime() - now) / 86400000L;
-            if (days > 14) return "";
-            android.icu.util.TimeZoneRule a = tr.getFrom();
-            android.icu.util.TimeZoneRule b = tr.getTo();
-            if (a.getRawOffset() + a.getDSTSavings() == b.getRawOffset() + b.getDSTSavings()) return "";
-            return days <= 0 ? "DST <1d" : "DST " + days + "d";
-        } catch (Throwable e) {
-            return "";
+        long min = now / 60000L;
+        if (min != dstMin) {
+            dstMin = min;
+            dstCache.clear();
         }
+        String id = z.getID();
+        String v = dstCache.get(id);
+        if (v == null) {
+            v = dstCalc(z, now);
+            dstCache.put(id, v);
+        }
+        return v;
+    }
+
+    /** Scans the next 14 days in 6-hour steps (plain java.util.TimeZone, no hidden ICU classes). */
+    static String dstCalc(TimeZone z, long now) {
+        try {
+            final long step = 6L * 3600000L;
+            int base = z.getOffset(now);
+            for (int i = 1; i <= 56; i++) {
+                long t = now + i * step;
+                if (z.getOffset(t) != base) {
+                    long days = (t - now) / 86400000L;
+                    return days <= 0 ? "DST <1d" : "DST " + days + "d";
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     static Item item(TimeZone z, boolean main, boolean h24, String label, Date now, boolean secs,
