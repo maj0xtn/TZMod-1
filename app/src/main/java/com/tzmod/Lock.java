@@ -2,6 +2,7 @@ package com.tzmod;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.res.XModuleResources;
 import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -31,7 +32,6 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XModuleResources;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
