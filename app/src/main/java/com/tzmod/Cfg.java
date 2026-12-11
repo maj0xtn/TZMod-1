@@ -7,8 +7,8 @@ import java.util.TimeZone;
 
 /** Config lives in Settings.Global so every hooked process can read it. */
 public class Cfg {
-    /** Extra clocks besides the main one (main + 3 = 4 clocks in total). */
-    public static final int MAX_EXTRA = 3;
+    /** Extra clocks besides the main one (main + 5 = 6 clocks in total). */
+    public static final int MAX_EXTRA = 5;
 
     // ---- old keys (kept, so old settings survive) ----
     public static final String K_ON = "tzmod_on", K_TZ = "tzmod_tz", K_SON = "tzmod_sec_on",
@@ -26,8 +26,11 @@ public class Cfg {
             K_SHADOW = "tzmod_shadow";
     public static final String K_CAL = "tzmod_cal", K_PDIG = "tzmod_pdig",
             K_SDATE = "tzmod_show_date", K_SCITY = "tzmod_show_city";
-    /** Which clocks show on the lock screen: bit 0 = main clock, bits 1..3 = extra clocks 1..3. */
+    /** Which clocks show on the lock screen: bit 0 = main clock, bits 1..MAX_EXTRA = the extra clocks. */
     public static final String K_LKMASK = "tzmod_lk_mask";
+    /** Clock label parts (bit mask, see Labels), Persian date font / size, home widget theme. */
+    public static final String K_LBL = "tzmod_lbl", K_PFONT = "tzmod_pfont", K_PSC = "tzmod_psc",
+            K_WTHEME = "tzmod_wtheme";
     public static final String K_FDOT = "tzmod_f_dot", K_FDELTA = "tzmod_f_delta", K_FDST = "tzmod_f_dst",
             K_FDIM = "tzmod_f_dim", K_FDRIFT = "tzmod_f_drift";
 
@@ -40,16 +43,20 @@ public class Cfg {
             "Condensed", "Serif", "Monospace", "Casual", "Cursive", "Bold"};
     public static final String[] ALIGNS = {"Left", "Center", "Right"};
     public static final String[] MODES = {"System clock only", "My clocks only", "System clock + my clocks"};
-    public static final String[] STYLES = {"Digital", "Stacked", "Wall clock", "Glass cards", "World bar"};
+    public static final String[] STYLES = {"Digital", "Stacked", "Wall clock", "Glass cards", "World bar", "Table"};
     public static final String[] FACES = {"Classic", "Minimal", "Modern"};
     public static final String[] CALS = {"Gregorian", "Shamsi (Persian)", "Both", "Auto (Shamsi for Tehran)"};
+    public static final String[] LABEL_PARTS = {"Flag", "City (or your own label)", "Country",
+            "Abbreviation (EST)", "UTC offset (UTC+3:30)"};
+    public static final String[] PFONTS = {"System font", "DejaVu Sans (bundled)"};
+    public static final String[] WTHEMES = {"Glass grid", "Table", "Classic list", "Chips"};
     public static final String[] COLORS = {"System theme", "White", "Custom"};
 
     public static final int SIZE_DEF = 46, SIZE_MIN = 24, SIZE_MAX = 80;
     public static final int GIN_DEF = 14, GOUT_DEF = 38, GAP_MAX = 80;
     public static final int OX_MIN = -150, OX_MAX = 150, OY_MIN = -200, OY_MAX = 400;
-    public static final int DPCT_DEF = 36, DPCT_MIN = 20, DPCT_MAX = 60;
-    public static final int CPCT_DEF = 42, CPCT_MIN = 20, CPCT_MAX = 80;
+    public static final int DPCT_DEF = 38, DPCT_MIN = 20, DPCT_MAX = 60;
+    public static final int CPCT_DEF = 38, CPCT_MIN = 20, CPCT_MAX = 80;
     /** Letter spacing in hundredths of an em. */
     public static final int LSP_MAX = 30;
     public static final int ALPHA_MIN = 20, ALPHA_MAX = 100;
@@ -59,7 +66,7 @@ public class Cfg {
     public boolean on, secOn, sec24 = true, secs;
     /** Where the extra clocks are shown. */
     public boolean sbOn = true, lkOn = true;
-    /** Number of extra clocks on the lock screen (0..3) / in the status bar. */
+    /** Number of extra clocks on the lock screen (0..MAX_EXTRA) / in the status bar. */
     public int cnt = 1, sbCnt = 1;
     /** Lock screen: time size (dp), gaps (percent of the size), font, alignment, offsets (dp). */
     public int size = SIZE_DEF, gapIn = GIN_DEF, gapOut = GOUT_DEF;
@@ -74,6 +81,12 @@ public class Cfg {
     public boolean shadow, pdig, showDate = true, showCity = true;
     /** 0 Gregorian, 1 Shamsi, 2 both, 3 auto (Shamsi added only for Tehran, the old behaviour). */
     public int cal = 3;
+    /** Label parts next to each clock (default: the city only, as before). */
+    public int lbl = Labels.LB_CITY;
+    /** Persian date: font (0 system, 1 bundled DejaVu) and text size in percent. */
+    public int pfont = 1, psc = 100;
+    /** Home widget look, see WTHEMES. */
+    public int wtheme = 0;
     /** Special features. */
     public boolean fDot, fDelta, fDst, fDim, fDrift;
 
@@ -156,7 +169,7 @@ public class Cfg {
             if (c.secOn) for (int i = 0; i < c.cnt && i < MAX_EXTRA; i++) mk |= 2 << i;
             c.lkMask = mk;
         } else {
-            c.lkMask = num(lm, 1, 0, 15);
+            c.lkMask = num(lm, 1, 0, (1 << (MAX_EXTRA + 1)) - 1);
         }
         c.style = num(get(r, K_STYLE, "0"), 0, 0, STYLES.length - 1);
         c.face = num(get(r, K_FACE, "0"), 0, 0, FACES.length - 1);
@@ -171,6 +184,10 @@ public class Cfg {
         c.pdig = flag(r, K_PDIG, false);
         c.showDate = flag(r, K_SDATE, true);
         c.showCity = flag(r, K_SCITY, true);
+        c.lbl = num(get(r, K_LBL, "" + Labels.LB_CITY), Labels.LB_CITY, 0, 31);
+        c.pfont = num(get(r, K_PFONT, "1"), 1, 0, PFONTS.length - 1);
+        c.psc = num(get(r, K_PSC, "100"), 100, 70, 140);
+        c.wtheme = num(get(r, K_WTHEME, "0"), 0, 0, WTHEMES.length - 1);
         c.fDot = flag(r, K_FDOT, false);
         c.fDelta = flag(r, K_FDELTA, false);
         c.fDst = flag(r, K_FDST, false);

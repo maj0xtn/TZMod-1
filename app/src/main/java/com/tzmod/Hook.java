@@ -7,6 +7,7 @@ import android.text.TextUtils;
 import android.view.View;
 import android.widget.TextView;
 import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
@@ -19,7 +20,15 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 
-public class Hook implements IXposedHookLoadPackage {
+public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
+    /** Path of this module's APK (gives access to the bundled Persian font). */
+    static volatile String modulePath;
+
+    @Override
+    public void initZygote(StartupParam startupParam) {
+        modulePath = startupParam.modulePath;
+    }
+
     // separator between the two times / dates (thin spaces = tighter)
     static final String SEP = "\u2009|\u2009";
 

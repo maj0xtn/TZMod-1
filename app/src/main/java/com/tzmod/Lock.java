@@ -12,12 +12,14 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -29,6 +31,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XModuleResources;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.ref.WeakReference;
@@ -47,7 +50,7 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 
 public class Lock {
-    static final String VER = "v11-styles";
+    static final String VER = "v12-table";
 
     // ---- tuning ----
     static final float LEFT_DP = 28f;          // side margin (left AND right) of the block
@@ -117,6 +120,7 @@ public class Lock {
 
     static void hook(ClassLoader cl) {
         XposedBridge.log("TZMod: lock build " + VER);
+        loadFont();
         try {
             Class<?> clk = XposedHelpers.findClassIfExists("com.android.systemui.shared.clocks.AnimatableClockView", cl);
             if (clk == null) {
@@ -150,6 +154,16 @@ public class Lock {
                 for (String n : new String[]{"showSlice", "onAttachedToWindow"})
                     XposedBridge.log("TZMod: hooked lock date " + n + " x" + XposedBridge.hookAllMethods(sl, n, h).size());
             }
+        } catch (Throwable t) { XposedBridge.log(t); }
+    }
+
+    /** Loads the Persian font that is shipped inside the module's APK. */
+    static void loadFont() {
+        if (Labels.faBundled != null || Hook.modulePath == null) return;
+        try {
+            XModuleResources r = XModuleResources.createInstance(Hook.modulePath, null);
+            Labels.faBundled = Typeface.createFromAsset(r.getAssets(), "fa_dejavu.ttf");
+            XposedBridge.log("TZMod: bundled Persian font loaded");
         } catch (Throwable t) { XposedBridge.log(t); }
     }
 
@@ -362,7 +376,7 @@ public class Lock {
 
     /**
      * The clocks to show, in order. Which ones is decided by the per-clock switches (lkMask):
-     * bit 0 = the main clock, bits 1..3 = the extra clocks. Empty when the module draws nothing.
+     * bit 0 = the main clock, bits 1..MAX_EXTRA = the extra clocks. Empty when the module draws nothing.
      */
     static List<Item> items(Context ctx, boolean secsOk) {
         ArrayList<Item> out = new ArrayList<>();
@@ -374,13 +388,13 @@ public class Lock {
         boolean h24 = DateFormat.is24HourFormat(ctx);
         Date now = new Date();
         // mode 2 keeps the system clock, which already shows the main zone
-        if (mode == 1 && (f.lkMask & 1) != 0) out.add(item(mz, true, h24, city(mz.getID()), now, secs, f, mz));
+        if (mode == 1 && (f.lkMask & 1) != 0) out.add(item(mz, true, h24, Labels.make(mz, "", f.lbl, now), now, secs, f, mz));
         for (int i = 0; i < Cfg.MAX_EXTRA; i++) {
             if ((f.lkMask & (2 << i)) == 0) continue;
             String id = f.xtz[i];
             if (id.isEmpty()) continue;
             TimeZone z = TimeZone.getTimeZone(id);
-            out.add(item(z, false, f.sec24, f.xlbl[i].isEmpty() ? city(id) : f.xlbl[i], now, secs, f, mz));
+            out.add(item(z, false, f.sec24, Labels.make(z, f.xlbl[i], f.lbl, now), now, secs, f, mz));
         }
         return out;
     }
@@ -441,6 +455,30 @@ public class Lock {
 
     static void set(TextView t, CharSequence s) {
         if (!t.getText().toString().equals(s.toString())) t.setText(s);
+    }
+
+    static boolean hasPersian(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch >= '\u0600' && ch <= '\u06FF') return true;
+        }
+        return false;
+    }
+
+    /** Persian text gets the chosen font and size; everything else stays as it is. */
+    static CharSequence faStyle(String t, Cfg f) {
+        if (f == null || t.isEmpty() || !hasPersian(t)) return t;
+        SpannableString s = new SpannableString(t);
+        if (f.pfont == 1 && Labels.faBundled != null)
+            s.setSpan(new TypefaceSpan(Labels.faBundled), 0, t.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (f.psc != 100)
+            s.setSpan(new RelativeSizeSpan(f.psc / 100f), 0, t.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return s;
+    }
+
+    /** Like set(), for a date line (may be Persian). */
+    static void setDate(TextView t, String s) {
+        if (!t.getText().toString().equals(s)) t.setText(faStyle(s, Hook.cfg));
     }
 
     static void col(TextView t, int c) {
@@ -530,7 +568,8 @@ public class Lock {
         static String sigOf(Cfg f, int n, float availPx) {
             return f.style + "|" + f.face + "|" + f.align + "|" + f.size + "|" + f.dscale + "|" + f.cscale
                     + "|" + f.lsp + "|" + f.font + "|" + f.shadow + "|" + f.showDate + "|" + f.showCity
-                    + "|" + f.gapIn + "|" + f.gapOut + "|" + f.secs + "|" + n + "|" + Math.round(availPx);
+                    + "|" + f.gapIn + "|" + f.gapOut + "|" + f.secs + "|" + n + "|" + Math.round(availPx)
+                    + "|" + f.pfont + "|" + f.psc;
         }
 
         void apply(Cfg f, List<Item> items, float density, float availWidth, boolean secsNow) {
@@ -621,6 +660,7 @@ public class Lock {
                 case 2: buildWall(f, n); break;
                 case 3: buildGlass(f, n); break;
                 case 4: buildBar(f, n); break;
+                case 5: buildTable(f, n); break;
                 default: buildDigital(n); break;
             }
         }
@@ -822,6 +862,76 @@ public class Lock {
             box.addView(barDate2, new LinearLayout.LayoutParams(-1, -2));
         }
 
+        /** Table: one glass box, one row per clock: time | label over the date lines. */
+        void buildTable(Cfg f, int n) {
+            float padX = 16f * d;
+            int chars = f.secs ? 8 : 5;
+            float timePx = Math.min(sizePx, (availPx - 2f * padX) * 0.5f / (chars * 0.60f));
+            float cPx = Math.max(DATE_MIN_DP * d, timePx * f.cscale / 100f);
+            float dPx = Math.max(DATE_MIN_DP * d, timePx * f.dscale / 100f);
+            android.graphics.Paint pm = new android.graphics.Paint();
+            pm.setTypeface(tf);
+            pm.setTextSize(timePx);
+            pm.setFontFeatureSettings("tnum");
+            if (lsp != 0f) pm.setLetterSpacing(lsp);
+            int tw = Math.round(pm.measureText(f.secs ? "00:00:00" : "00:00")) + Math.round(4f * d);
+            int rv = Math.round(Math.max(6f * d, 0.16f * timePx));
+            int lw = Math.max(1, Math.round(d));
+
+            LinearLayout table = vbox();
+            GradientDrawable base = new GradientDrawable();
+            base.setCornerRadius(22f * d);
+            base.setColor(0x40000000);
+            GradientDrawable glass = new GradientDrawable();
+            glass.setOrientation(GradientDrawable.Orientation.TL_BR);
+            glass.setColors(new int[]{0x38FFFFFF, 0x0DFFFFFF});
+            glass.setCornerRadius(22f * d);
+            glass.setStroke(lw, 0x59FFFFFF);
+            table.setBackground(new LayerDrawable(new Drawable[]{base, glass}));
+            cards.add(table);
+
+            for (int i = 0; i < n; i++) {
+                if (i > 0) {
+                    View ln = new View(box.getContext());
+                    table.addView(ln, new LinearLayout.LayoutParams(-1, lw));
+                    lines.add(ln);
+                }
+                Cell c = new Cell(5);
+                c.root = hrow(Gravity.CENTER_VERTICAL);
+                c.time = text(timePx, 0, true);
+                c.time.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+                LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(tw, -2);
+                tl.leftMargin = Math.round(padX);
+                c.root.addView(c.time, tl);
+                View vl = new View(box.getContext());
+                lines.add(vl);
+                LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(lw, -1);
+                vp.leftMargin = Math.round(padX * 0.7f);
+                vp.rightMargin = Math.round(padX * 0.7f);
+                vp.topMargin = rv;
+                vp.bottomMargin = rv;
+                c.root.addView(vl, vp);
+                LinearLayout info = vbox();
+                c.city = text(cPx, 1, false);
+                c.city.setGravity(Gravity.LEFT);
+                c.date = text(dPx, 2, false);
+                c.date.setGravity(Gravity.LEFT);
+                c.date2 = text2(dPx);
+                c.date2.setGravity(Gravity.LEFT);
+                info.addView(c.city, new LinearLayout.LayoutParams(-1, -2));
+                info.addView(c.date, new LinearLayout.LayoutParams(-1, -2));
+                info.addView(c.date2, new LinearLayout.LayoutParams(-1, -2));
+                LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(0, -2, 1f);
+                il.rightMargin = Math.round(padX);
+                il.topMargin = rv;
+                il.bottomMargin = rv;
+                c.root.addView(info, il);
+                table.addView(c.root, new LinearLayout.LayoutParams(-1, -2));
+                cells.add(c);
+            }
+            box.addView(table, new LinearLayout.LayoutParams(-1, -2));
+        }
+
         // ----- data -----
 
         void bind(List<Item> items, boolean secsNow) {
@@ -842,12 +952,12 @@ public class Lock {
                 }
                 if (c.date != null) {
                     String t = showDate ? it.date : "";
-                    set(c.date, t);
+                    setDate(c.date, t);
                     c.date.setVisibility(t.isEmpty() ? View.GONE : View.VISIBLE);
                 }
                 if (c.date2 != null) {
                     String t = showDate ? it.date2 : "";
-                    set(c.date2, t);
+                    setDate(c.date2, t);
                     c.date2.setVisibility(!t.isEmpty() ? View.VISIBLE
                             : (any2 && c.style != 0 ? View.INVISIBLE : View.GONE));
                 }
@@ -856,10 +966,10 @@ public class Lock {
             if (barDate != null && !items.isEmpty()) {
                 Item it = items.get(0);
                 String t = showDate ? it.date : "";
-                set(barDate, t);
+                setDate(barDate, t);
                 barDate.setVisibility(t.isEmpty() ? View.GONE : View.VISIBLE);
                 String t2 = showDate ? it.date2 : "";
-                set(barDate2, t2);
+                setDate(barDate2, t2);
                 barDate2.setVisibility(t2.isEmpty() ? View.GONE : View.VISIBLE);
             }
         }

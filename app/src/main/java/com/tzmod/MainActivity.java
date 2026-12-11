@@ -61,6 +61,8 @@ public class MainActivity extends Activity {
     EditText[] etX = new EditText[X];
     Switch[] swShow = new Switch[X + 1];
     LinearLayout faceHolder;
+    TextView faSample;
+    Typeface faTf;
     Chips colChips;
     final ArrayList<Runnable> upd = new ArrayList<>();
     boolean live = true;
@@ -425,7 +427,7 @@ public class MainActivity extends Activity {
         chips(kStyle, Cfg.ALIGNS, c.align, v -> { c.align = v; changed(); }, false, 6);
 
         // clocks: four slots
-        LinearLayout kZ = card("Clocks", "Up to four clocks. Pick a time zone for each one and choose which of them show on the lock screen.");
+        LinearLayout kZ = card("Clocks", "Up to six clocks. Pick a time zone for each one and choose which of them show on the lock screen.");
         add(kZ, label("Clock 1  \u00B7  main", 14, ACC, true), 14);
         swOn = sw(kZ, "Override the main time zone", "Status bar, lock screen, shade and launcher", c.on, v -> {
             c.on = v;
@@ -524,8 +526,26 @@ public class MainActivity extends Activity {
         sw(kF, "Night dimming", "Clocks fade between 23:00 and 06:00", c.fDim, v -> { c.fDim = v; changed(); });
         sw(kF, "Burn-in guard", "Moves the block a few dp every minute while the screen is dozing", c.fDrift, v -> { c.fDrift = v; changed(); });
 
+        // labels and Persian font
+        LinearLayout kL = card("Clock labels", "What is written next to each clock (your own label replaces the city)");
+        for (int i = 0; i < Cfg.LABEL_PARTS.length; i++) {
+            final int bit = 1 << i;
+            sw(kL, Cfg.LABEL_PARTS[i], null, (c.lbl & bit) != 0, v -> {
+                c.lbl = v ? (c.lbl | bit) : (c.lbl & ~bit);
+                changed();
+            });
+        }
+        LinearLayout kF2 = card("Persian date", "Font and size of the Persian (Shamsi) date");
+        chips(kF2, Cfg.PFONTS, c.pfont, v -> { c.pfont = v; updateFaSample(); changed(); }, false, 12);
+        slider(kF2, "Persian text size", 70, 140, c.psc, " %", v -> { c.psc = v; updateFaSample(); changed(); });
+        faSample = label("", 20, TXT, false);
+        add(kF2, faSample, 10);
+        updateFaSample();
+
         // widget
         LinearLayout kW = card("Home screen widget", "A glass widget with your clocks. It ticks by itself and follows these settings.");
+        add(kW, label("Look", 13, TXT2, false), 12);
+        chips(kW, Cfg.WTHEMES, c.wtheme, v -> { c.wtheme = v; changed(); }, false, 6);
         add(kW, button("Add widget to home screen", true, v -> pinWidget()), 12);
 
         // actions
@@ -543,6 +563,18 @@ public class MainActivity extends Activity {
         add(kS, button("Turn automatic time zone back on", false, v -> run("settings put global auto_time_zone 1", "Done", false)), 8);
 
         rebuildPreview();
+    }
+
+    /** Sample line under the Persian font settings. */
+    void updateFaSample() {
+        if (faSample == null) return;
+        try {
+            if (faTf == null) faTf = Typeface.createFromAsset(getAssets(), "fa_dejavu.ttf");
+        } catch (Throwable ignored) {}
+        String p = Labels.shamsi(TimeZone.getDefault(), new Date(), true);
+        faSample.setText(p == null ? "" : p);
+        faSample.setTypeface(c.pfont == 1 && faTf != null ? faTf : Typeface.DEFAULT);
+        faSample.setTextSize(20f * c.psc / 100f);
     }
 
     void updateTzButtons() {
@@ -608,10 +640,12 @@ public class MainActivity extends Activity {
     ArrayList<String[]> zoneList() {
         ArrayList<String[]> z = new ArrayList<>();
         String mid = c.on && !c.tz.isEmpty() ? c.tz : TimeZone.getDefault().getID();
-        if (c.mode == 1 && (c.lkMask & 1) != 0) z.add(new String[]{mid, city(mid)});
+        Date now = new Date();
+        if (c.mode == 1 && (c.lkMask & 1) != 0)
+            z.add(new String[]{mid, Labels.make(TimeZone.getTimeZone(mid), "", c.lbl, now)});
         for (int i = 0; i < X; i++) {
             if ((c.lkMask & (2 << i)) == 0 || c.xtz[i].isEmpty()) continue;
-            z.add(new String[]{c.xtz[i], c.xlbl[i].isEmpty() ? city(c.xtz[i]) : c.xlbl[i]});
+            z.add(new String[]{c.xtz[i], Labels.make(TimeZone.getTimeZone(c.xtz[i]), c.xlbl[i], c.lbl, now)});
         }
         return z;
     }
@@ -654,15 +688,16 @@ public class MainActivity extends Activity {
         float sz = Math.max(18f, c.size * 0.55f);
         int col = c.colm == 2 ? c.color : Color.WHITE;
         Typeface tf = fontOf(c.font);
-        LinearLayout holder = c.style == 0 ? vbox() : hbox();
+        final boolean vert = c.style == 0 || c.style == 5;
+        LinearLayout holder = vert ? vbox() : hbox();
         holder.setGravity(grav());
         for (int i = 0; i < n; i++) {
             View v = pcell(z.get(i)[0], z.get(i)[1], sz, col, tf);
-            LinearLayout.LayoutParams lp = c.style == 0
+            LinearLayout.LayoutParams lp = vert
                     ? new LinearLayout.LayoutParams(-1, -2)
                     : new LinearLayout.LayoutParams(-2, -2);
             if (i > 0) {
-                if (c.style == 0) lp.topMargin = dp(Math.max(6, c.gapOut * sz / 100f / 2f));
+                if (vert) lp.topMargin = dp(Math.max(6, c.gapOut * sz / 100f / 2f));
                 else lp.leftMargin = dp(10);
             }
             holder.addView(v, lp);
@@ -739,6 +774,38 @@ public class MainActivity extends Activity {
                     public void run() {
                         cd.setText(label);
                         tt.setText(fmt(tz, tp, Locale.US));
+                        dd.setText(fmt(tz, "EEE, MMM d", Locale.getDefault()));
+                    }
+                });
+                break;
+            }
+            case 5: {
+                final TextView tt = ptext(Math.min(sz, 26f), col, tf, true);
+                tt.setGravity(Gravity.LEFT);
+                final TextView cd = ptext(csz, col, tf, false);
+                cd.setGravity(Gravity.LEFT);
+                final TextView dd = ptext(dsz, (col & 0x00FFFFFF) | 0xC8000000, tf, false);
+                dd.setGravity(Gravity.LEFT);
+                LinearLayout info = vbox();
+                if (sc) info.addView(cd);
+                if (sd) info.addView(dd);
+                View sep = new View(this);
+                sep.setBackgroundColor((col & 0x00FFFFFF) | 0x55000000);
+                LinearLayout row = hbox();
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(tt);
+                LinearLayout.LayoutParams sp5 = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(30));
+                sp5.leftMargin = dp(10);
+                sp5.rightMargin = dp(10);
+                row.addView(sep, sp5);
+                row.addView(info);
+                box.addView(row);
+                box.setBackground(new LayerDrawable(new Drawable[]{solid(0x40000000, 16), glass(16, 0x38, 0x0D, 0x59)}));
+                box.setPadding(dp(14), dp(8), dp(14), dp(8));
+                upd.add(new Runnable() {
+                    public void run() {
+                        tt.setText(fmt(tz, tp, Locale.US));
+                        cd.setText(label);
                         dd.setText(fmt(tz, "EEE, MMM d", Locale.getDefault()));
                     }
                 });
@@ -978,6 +1045,10 @@ public class MainActivity extends Activity {
         put(b, Cfg.K_PDIG, c.pdig ? "1" : "0");
         put(b, Cfg.K_SDATE, c.showDate ? "1" : "0");
         put(b, Cfg.K_SCITY, c.showCity ? "1" : "0");
+        put(b, Cfg.K_LBL, String.valueOf(c.lbl));
+        put(b, Cfg.K_PFONT, String.valueOf(c.pfont));
+        put(b, Cfg.K_PSC, String.valueOf(c.psc));
+        put(b, Cfg.K_WTHEME, String.valueOf(c.wtheme));
         put(b, Cfg.K_FDOT, c.fDot ? "1" : "0");
         put(b, Cfg.K_FDELTA, c.fDelta ? "1" : "0");
         put(b, Cfg.K_FDST, c.fDst ? "1" : "0");
